@@ -202,8 +202,12 @@ addEventListener('checkNotifications', async (resolve, reject) => {
     const quiet = inQuietHours(getJSON('rb_quietHours', null));
     const inboxPending = [];
     // kind and source match api.js's toInbox calls. Seen: Almanac flag keys.
+    // Digests are snapshots: they reuse a fixed id so each new one replaces the last one
+    // in the notification shade instead of stacking up (the inbox still keeps them all).
+    // (Not the Almanac digest: each one lists new flags, so replacing could hide unread ones.)
+    const DIGEST_IDS = { portfolio_digest: 900001, watchlist_digest: 900002 };
     const queue = (title, body, kind, source, seen) => {
-      const n = { id: nextId++, title, body, schedule: { at: new Date(Date.now() + 100) } };
+      const n = { id: DIGEST_IDS[source] || nextId++, title, body, schedule: { at: new Date(Date.now() + 100) } };
       if (quiet) n.channelId = 'genius_quiet';
       notifications.push(n);
       inboxPending.push({ title, body, kind, source, at: Date.now(), seen });
