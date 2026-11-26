@@ -31,6 +31,14 @@ GEnius keeps every item's price history topped up in the background after each f
 - **Fixed.** The background top-up runs in full again. Once you update, a few hours of normal use brings every item back up to date. Nothing was lost; the missing days are simply downloaded.
 - **It can't hide again.** If most of your price history falls more than 3 days behind, **Settings → Background problems** now says so.
 
+### GE reader (beta, Windows only)
+Log a Grand Exchange offer into your Portfolio from your screen, without typing it in. It's still a beta, so it's hidden behind developer mode for now.
+- **Turn it on:** in Settings, click the version number 7 times quickly to switch on developer mode.
+- **Use it:** open the offer in the GE so its details are on screen, then press **Shift+PrtSc**. GEnius reads the offer once and shows what it found. Check it, fix anything it misread, and save it to your Portfolio.
+- It only reads your screen when you press the keys. Everything stays on your PC, and the screenshot isn't saved.
+- New in this version: if your Portfolio already has recent sales of an item at the same price, it warns you and logs only the new ones. It also recognises an offer by item and price, so adding items to an offer that's already selling no longer logs its earlier sales again.
+- It's a beta and can misread things, so always check what it shows before you save. Problems or ideas? Let us know.
+
 ### Money Makers
 - Construction: plank machine rows showed the manual row's Profit/Limit, ignoring the machine's charge cost. Fixed (Elder planks: 30.7M → 22.3M per limit). The charge now shows in whole coins ("337gp", not "337.035gp").
 
