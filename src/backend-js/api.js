@@ -5630,6 +5630,18 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
     };
   }
 
+  // Volume-weighted median instasell price of a live timeseries; null if fewer
+  // than 3 time slots traded (too thin to trust). Mirrored in mobile/runners/background.js.
+  function medianSellPrice(series) {
+    const pts = (series || []).filter(p => p.instasell > 0 && p.sellVolume > 0)
+      .map(p => [p.instasell, p.sellVolume]).sort((a, b) => a[0] - b[0]);
+    if (pts.length < 3) return null;
+    const half = pts.reduce((s, p) => s + p[1], 0) / 2;
+    let run = 0;
+    for (const [price, vol] of pts) { run += vol; if (run >= half) return Math.round(price); }
+    return null;
+  }
+
   async function getPortfolioDigest() {
     const settings = store.get('portfolioDigestSettings', { enabled: false, intervalHours: 0.25 });
     if (!settings.enabled) return null;
@@ -5652,8 +5664,13 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
       const it = itemsByName[(pos.item_name || '').toLowerCase()];
       if (!it) continue;
       const gePrice = it.high ?? it.low ?? 0;
-      // What selling really gets you, unless that price is obviously broken.
-      const curPrice = it.liveSell && gePrice && it.liveSell <= gePrice * 5 && it.liveSell >= gePrice / 5 ? it.liveSell : gePrice;
+      // What selling really gets you: the volume-weighted median of recent instasell
+      // trades over 24h, so one odd trade (a 1gp dump) can't swing the digest. (Not 6h:
+      // thin items like Magic frame trade at two price levels, and a 6h window flipped
+      // between them.) Falls back to the live sell price, then the guide.
+      const sane = v => v && gePrice && v <= gePrice * 5 && v >= gePrice / 5;
+      const med = it.id ? medianSellPrice(await getItemLiveTimeseries(it.id, '24h')) : null;
+      const curPrice = sane(med) ? med : sane(it.liveSell) ? it.liveSell : gePrice;
       const value = curPrice * pos.quantity;
       const pl = value - pos.cost_basis * pos.quantity;
       totalValue += value; totalPL += pl;

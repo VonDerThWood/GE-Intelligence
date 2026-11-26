@@ -30203,6 +30203,17 @@
             body: rows.map((r) => `${r.pl >= 0 ? "\u25B2" : "\u25BC"} ${r.name}  ${sign(r.pl)} (${shortGp(r.price)} ea)`).join("\n")
           };
         }
+        function medianSellPrice(series) {
+          const pts = (series || []).filter((p) => p.instasell > 0 && p.sellVolume > 0).map((p) => [p.instasell, p.sellVolume]).sort((a, b) => a[0] - b[0]);
+          if (pts.length < 3) return null;
+          const half = pts.reduce((s, p) => s + p[1], 0) / 2;
+          let run = 0;
+          for (const [price, vol] of pts) {
+            run += vol;
+            if (run >= half) return Math.round(price);
+          }
+          return null;
+        }
         async function getPortfolioDigest() {
           const settings = store2.get("portfolioDigestSettings", { enabled: false, intervalHours: 0.25 });
           if (!settings.enabled) return null;
@@ -30221,7 +30232,9 @@
             const it = itemsByName[(pos.item_name || "").toLowerCase()];
             if (!it) continue;
             const gePrice = it.high ?? it.low ?? 0;
-            const curPrice = it.liveSell && gePrice && it.liveSell <= gePrice * 5 && it.liveSell >= gePrice / 5 ? it.liveSell : gePrice;
+            const sane = (v) => v && gePrice && v <= gePrice * 5 && v >= gePrice / 5;
+            const med = it.id ? medianSellPrice(await getItemLiveTimeseries(it.id, "24h")) : null;
+            const curPrice = sane(med) ? med : sane(it.liveSell) ? it.liveSell : gePrice;
             const value = curPrice * pos.quantity;
             const pl = value - pos.cost_basis * pos.quantity;
             totalValue += value;

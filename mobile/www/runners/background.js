@@ -139,6 +139,23 @@ function livePrices(latest, hour, day) {
   };
 }
 
+// Mirrors medianSellPrice in src/backend-js/api.js: volume-weighted median instasell
+// price from the wiki's live timeseries; null if under 3 time slots traded or on error.
+async function medianSellPrice(id, lookback) {
+  try {
+    const res = await fetch(`https://prices.runescape.wiki/api/v2/rs/timeseries?id=${id}&lookback=${lookback}`,
+      { headers: { 'User-Agent': 'GEnius/1.0 (github.com/VonDerThWood/GE-Intelligence)' } });
+    const json = JSON.parse(await res.text());
+    const pts = (json.data || []).filter(p => p.avgLowPrice > 0 && p.lowPriceVolume > 0)
+      .map(p => [p.avgLowPrice, p.lowPriceVolume]).sort((a, b) => a[0] - b[0]);
+    if (pts.length < 3) return null;
+    let half = 0; for (const p of pts) half += p[1]; half /= 2;
+    let run = 0;
+    for (const p of pts) { run += p[1]; if (run >= half) return Math.round(p[0]); }
+  } catch (e) {}
+  return null;
+}
+
 addEventListener('checkNotifications', async (resolve, reject) => {
   try {
     const notifEnabled = kvGet('rb_notifEnabled') !== 'false';
@@ -420,8 +437,13 @@ addEventListener('checkNotifications', async (resolve, reject) => {
           const entry = dump[String(pos.id)];
           const guide = entry && typeof entry === 'object' ? entry.price : (typeof entry === 'number' ? entry : null);
           if (guide == null) continue;
+          // Volume-weighted median of the last 24h of instasell trades, so one odd trade
+          // can't swing the digest (6h flipped between a thin item's two price levels);
+          // then the live sell price; then the guide.
+          const sane = v => v && v <= guide * 5 && v >= guide / 5;
+          const med = await medianSellPrice(pos.id, '24h');
           const sell = liveOf(pos.id).sell;
-          const price = sell && sell <= guide * 5 && sell >= guide / 5 ? sell : guide;
+          const price = sane(med) ? med : sane(sell) ? sell : guide;
           const value = price * pos.quantity;
           const pl = value - pos.costBasis * pos.quantity;
           totalValue += value; totalPL += pl;
