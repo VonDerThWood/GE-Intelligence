@@ -31,10 +31,6 @@ GEnius keeps every item's price history topped up in the background after each f
 - **Fixed.** The background top-up runs in full again. Once you update, a few hours of normal use brings every item back up to date. Nothing was lost; the missing days are simply downloaded.
 - **It can't hide again.** If most of your price history falls more than 3 days behind, **Settings → Background problems** now says so.
 
-### Logging sales from the GE reader
-- If your Portfolio already has recent sales of an item at the same price (logged by hand or on another device), the GE reader now warns you before logging an offer's sales again, and logs only the new ones. This stops an offer's earlier fills being counted twice.
-- The reader now recognises an offer by its item and price, so adding more items to an offer that's already selling no longer makes it log everything sold so far again.
-
 ### Money Makers
 - Construction: plank machine rows showed the manual row's Profit/Limit, ignoring the machine's charge cost. Fixed (Elder planks: 30.7M → 22.3M per limit). The charge now shows in whole coins ("337gp", not "337.035gp").
 
