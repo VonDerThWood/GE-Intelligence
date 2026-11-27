@@ -214,10 +214,16 @@ async function syncRunnerState() {
         quietHours: { ...quietHoursSetting(), tzOffsetMin: new Date().getTimezoneOffset() },
         // Price alerts for the background check (item id resolved here,
         // same as positions above; active = already hit, so no re-notify).
-        alerts: (await a.getAlerts().catch(() => [])).map(al => ({
-          id: al.id, itemId: idByName[(al.item_name || '').toLowerCase()], name: al.item_name,
-          condition: al.condition || 'above', price: al.price, pct: al.pct, active: !!al.active,
-        })),
+        // Chart-line alerts (3.2.0) carry today's line value as `level`: the runner
+        // has no price history to work it out itself.
+        alerts: await (async () => {
+          const levels = await a.getAlertIndicatorLevels().catch(() => ({}));
+          return (await a.getAlerts().catch(() => [])).map(al => ({
+            id: al.id, itemId: idByName[(al.item_name || '').toLowerCase()], name: al.item_name,
+            condition: al.condition || 'above', price: al.price, pct: al.pct, active: !!al.active,
+            indicator: al.indicator, level: levels[al.id] ?? null,
+          }));
+        })(),
         notificationsEnabled: store.get('notifications', true),
       },
     });

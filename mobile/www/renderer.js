@@ -1114,7 +1114,21 @@ const CHART_OVERLAYS = [
   {key:'med90', short:'90d median (bid)', label:'90-day median', color:'#4caf50', dash:'5,3', tip:'Middle price of the last 90 days, each day. Today\'s value is what the Almanac bids (never above live prices). Less thrown off by one-day spikes than an average.'},
 ];
 
-function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOverlay}) {
+// Alert lines (3.2.0): price alerts drawn on the price chart. 3 significant figures
+// when placed or dragged (41,890 -> 41,900); exact prices can be typed in the edit row.
+const PRICE_LINE_CONDS = ['above', 'below', 'live_above', 'live_below'];
+const roundLinePrice = v => {
+  if (!(v > 0)) return 0;
+  if (v < 1000) return Math.max(1, Math.round(v));
+  const m = Math.pow(10, Math.floor(Math.log10(v)) - 2);
+  return Math.round(v / m) * m;
+};
+function lineAlertText(a) {
+  const live = a.condition.startsWith('live_'), up = a.condition.endsWith('above');
+  return `${live ? 'Live price' : 'Price'} ${up ? 'rises above' : 'falls below'} ${fmt.gp(a.price)}gp`;
+}
+
+function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOverlay, alerts, onSaveAlert, onDeleteAlert, toast}) {
   const [range, setRange] = useState(30);
   // Chart analysis phase 2: typical-range band + tested levels drawn on the
   // price chart (replaces the old untested volume-cluster levels).
@@ -1237,6 +1251,50 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
   // (research/dxp_plan_backtest/bids-findings.md): its last point is today's bid basis.
   const [overlays, setOverlays] = useState(() => { try { return JSON.parse(localStorage.getItem('genius_chart_overlays') || '{}') || {}; } catch { return {}; } });
   const toggleOverlay = k => setOverlays(prev => { const next = {...prev, [k]: !prev[k]}; try { localStorage.setItem('genius_chart_overlays', JSON.stringify(next)); } catch {} return next; });
+
+  // Alert lines (3.2.0). addMode: the next click on the chart places a line.
+  // drag: {id, price, moved} while a line is being dragged. lineSel: the alert id
+  // (or 'ov:<key>' for a moving-average line) shown in the edit row under the toggles.
+  const canAlert = !!onSaveAlert && !item.untradeable;
+  const [addMode, setAddMode] = useState(false);
+  const [ghostPrice, setGhostPrice] = useState(null);
+  const [drag, setDrag] = useState(null);
+  const [lineSel, setLineSel] = useState(null);
+  const [editPrice, setEditPrice] = useState('');
+  const itemAlerts = (alerts || []).filter(a => (a.item_name || '').toLowerCase() === (item.name || '').toLowerCase());
+  const priceLineAlerts = itemAlerts.filter(a => PRICE_LINE_CONDS.includes(a.condition) && a.price > 0);
+  const liveRef = item.liveBuy ?? item.liveSell ?? null;
+  const guideRef = item.high ?? item.low ?? null;
+  // Which way a line at `price` should fire: towards it from where the price is now.
+  const lineCondition = (price, live) => {
+    const ref = live ? liveRef : guideRef;
+    const up = ref != null ? price > ref : true;
+    return (live ? 'live_' : '') + (up ? 'above' : 'below');
+  };
+  const saveLineAlert = async a => {
+    await window.genius?.saveAlert(a);
+    onSaveAlert(a);
+  };
+  const addLineAt = async price => {
+    price = roundLinePrice(price);
+    if (!price) return;
+    const a = {id: Date.now().toString(), item_name: item.name, condition: lineCondition(price, liveRef != null),
+      price, pct: 0, signal_type: 'SURGE', active: false, fromChart: true};
+    await saveLineAlert(a);
+    setAddMode(false); setGhostPrice(null); setLineSel(a.id); setEditPrice(String(price));
+    toast?.(`Alert line at ${fmt.gp(price)}gp saved`, 'success');
+  };
+  const moveLine = async (a, price) => {
+    price = Math.round(price);
+    if (!price || price === a.price) return;
+    await saveLineAlert({...a, price, condition: lineCondition(price, a.condition.startsWith('live_')), active: false});
+  };
+  const removeLine = async a => {
+    await window.genius?.deleteAlert(a.id);
+    onDeleteAlert?.(a.id);
+    setLineSel(null);
+    toast?.('Alert removed', 'success');
+  };
   const overlaySeries = useMemo(() => {
     if (!history || !history.length || !Object.values(overlays).some(Boolean)) return null;
     const getTs = p => typeof p.timestamp === 'number' ? p.timestamp * (p.timestamp < 1e12 ? 1000 : 1) : new Date(p.timestamp).getTime();
@@ -1611,7 +1669,53 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
           style:{padding:'2px 8px', fontSize:11, cursor:'pointer', borderRadius:3, display:'inline-flex', alignItems:'center', gap:5,
             background: overlays[o.key] ? 'rgba(201,168,76,0.15)' : 'transparent',
             border: '1px solid ' + (overlays[o.key] ? o.color : T.border), color: overlays[o.key] ? T.text : T.textDim}},
-          h('span', {style:{display:'inline-block', width:14, borderTop: '2px ' + (o.dash ? 'dashed' : 'solid') + ' ' + o.color}}), o.short))),
+          h('span', {style:{display:'inline-block', width:14, borderTop: '2px ' + (o.dash ? 'dashed' : 'solid') + ' ' + o.color}}), o.short)),
+        canAlert && h('button', {onClick:() => { setAddMode(m => !m); setGhostPrice(null); },
+          title:'Click the chart where you want a line. GEnius alerts you when the price crosses it. Drag a line to move it; click it to edit or remove it.',
+          style:{padding:'2px 8px', fontSize:11, cursor:'pointer', borderRadius:3, marginLeft:'auto',
+            background: addMode ? 'rgba(201,168,76,0.25)' : 'transparent', border:'1px solid ' + (addMode ? T.gold : T.border), color: addMode ? T.gold : T.textDim}},
+          addMode ? 'Click the chart… (cancel)' : '🔔 + Alert line')),
+
+      // Edit row for the selected alert line / moving-average line
+      canAlert && lineSel && (() => {
+        const rowStyle = {display:'flex', alignItems:'center', gap:8, padding:'6px 8px', margin:'4px 4px 0', fontSize:11, flexWrap:'wrap',
+          background:T.panel2, border:'1px solid ' + T.borderGold, borderRadius:4};
+        const btn = (label, onClick, color) => h('button', {onClick, style:{padding:'2px 8px', fontSize:11, cursor:'pointer', borderRadius:3,
+          background:'transparent', border:'1px solid ' + (color || T.border), color: color || T.text}}, label);
+        const close = h('button', {onClick:() => setLineSel(null), title:'Close', style:{marginLeft:'auto', background:'none', border:'none', color:T.textDim, cursor:'pointer'}}, '✕');
+        if (lineSel.startsWith('ov:')) {
+          const key = lineSel.slice(3), o = CHART_OVERLAYS.find(x => x.key === key);
+          let level = null;
+          if (overlaySeries) for (const d in overlaySeries) if (overlaySeries[d][key] != null) level = overlaySeries[d][key];
+          const existing = itemAlerts.filter(a => (a.condition === 'line_above' || a.condition === 'line_below') && a.indicator === key);
+          const above = guideRef != null && level != null && guideRef > level;
+          const cond = above ? 'line_below' : 'line_above';
+          return h('div', {style:rowStyle},
+            h('span', {style:{color:o?.color}}, '━'),
+            h('span', null, `${o?.label || key}: `, h('b', null, level != null ? fmt.gp(Math.round(level)) + 'gp' : '—'), level != null && guideRef != null ? ` today. Price ${fmt.gp(guideRef)}gp is ${above ? 'above' : 'below'} it.` : ''),
+            existing.map(a => h('span', {key:a.id, style:{display:'inline-flex', alignItems:'center', gap:6}},
+              h('span', {style:{color:T.gold}}, `🔔 alert when price ${a.condition === 'line_above' ? 'rises above' : 'falls below'} it`),
+              btn('Remove', () => removeLine(a), T.red))),
+            !existing.some(a => a.condition === cond) && level != null && btn(`🔔 Alert me when it ${above ? 'falls below' : 'rises above'} this line`, async () => {
+              const a = {id: Date.now().toString(), item_name: item.name, condition: cond, indicator: key, price: 0, pct: 0, signal_type: 'SURGE', active: false, fromChart: true};
+              await saveLineAlert(a);
+              toast?.('Alert saved: it follows the line as it moves', 'success');
+            }, T.gold),
+            close);
+        }
+        const a = priceLineAlerts.find(x => x.id === lineSel);
+        if (!a) return null;
+        const live = a.condition.startsWith('live_');
+        return h('div', {style:rowStyle},
+          h('span', {style:{color:T.gold}}, '🔔'),
+          h('span', null, lineAlertText(a)),
+          h('span', {style:{color:T.textDim}}, '·'),
+          h('span', {style:{width:110, display:'inline-block'}}, h(GpInput, {value:editPrice, onChange:setEditPrice, placeholder:'price'})),
+          btn('Set price', () => { const v = Number(editPrice); if (v > 0) moveLine(a, v); }),
+          btn(live ? 'Use guide price' : 'Use live price', () => saveLineAlert({...a, condition: lineCondition(a.price, !live), active: false})),
+          btn('Remove', () => removeLine(a), T.red),
+          close);
+      })(),
 
       // Date range row (all-time only)
       chartView === 'alltime' && timeseries && h('div', {style:{display:'flex', alignItems:'center', gap:8, padding:'6px 4px 2px', fontSize:11}},
@@ -1651,7 +1755,30 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
         h('div', {style:{background:'rgba(0,0,0,0.25)', borderRadius:4, padding:'8px 4px 0', position:'relative'}},
           h('div', {style:{fontSize:9, color:T.textDim, marginLeft:YLAB+PAD, marginBottom:2}}, 'PRICE'),
           h('svg', {
-            viewBox:`0 0 ${W} ${PH}`, style:{width:'100%', display:'block', cursor:'crosshair'},
+            viewBox:`0 0 ${W} ${PH}`, style:{width:'100%', display:'block', cursor: drag ? 'ns-resize' : addMode ? 'copy' : 'crosshair', touchAction: addMode || drag ? 'none' : undefined},
+            // Alert lines: place (addMode) and drag. Price from the pointer's height.
+            onPointerMove: e => {
+              if (!drag && !addMode) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const y = (e.clientY - rect.top) / rect.height * PH;
+              const p = minP + (PH - PAD - y) / (PH - PAD * 2) * Math.max(maxP - minP, 1);
+              if (drag) setDrag(d => d && ({...d, price: roundLinePrice(p), moved: true}));
+              else setGhostPrice(roundLinePrice(p));
+            },
+            onPointerUp: e => {
+              if (drag) {
+                const a = priceLineAlerts.find(x => x.id === drag.id);
+                if (a && drag.moved) moveLine(a, drag.price);
+                else if (a) { setLineSel(a.id); setEditPrice(String(a.price)); }
+                setDrag(null);
+                return;
+              }
+              if (addMode) {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const y = (e.clientY - rect.top) / rect.height * PH;
+                addLineAt(minP + (PH - PAD - y) / (PH - PAD * 2) * Math.max(maxP - minP, 1));
+              }
+            },
             onMouseMove: e => {
               const rect = e.currentTarget.getBoundingClientRect();
               const svgX = (e.clientX - rect.left) / rect.width * W;
@@ -1836,8 +1963,45 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
               if (!d) return null;
               return h('g', {key:'ov-' + o.key},
                 h('path', {d, fill:'none', stroke:o.color, strokeWidth:1.3, strokeDasharray:o.dash || 'none', opacity:0.9, pointerEvents:'none'}),
-                h('path', {d, fill:'none', stroke:'transparent', strokeWidth:8, style:{cursor:'help'}}, h('title', null, o.label + (last != null ? ': ' + fmt.gp(Math.round(last)) + 'gp now' : '') + '. ' + o.tip)));
+                h('path', {d, fill:'none', stroke:'transparent', strokeWidth:8, style:{cursor: canAlert ? 'pointer' : 'help'},
+                  onClick: canAlert && !addMode ? (e => { e.stopPropagation(); setLineSel('ov:' + o.key); }) : undefined},
+                  h('title', null, o.label + (last != null ? ': ' + fmt.gp(Math.round(last)) + 'gp now' : '') + '. ' + o.tip + (canAlert ? ' Click to set an alert on it.' : ''))),
+                itemAlerts.some(a => (a.condition === 'line_above' || a.condition === 'line_below') && a.indicator === o.key) && last != null &&
+                  h('text', {x:W - PAD - 2, y:clampY(py(last)) - 3, fontSize:AXIS_FS, textAnchor:'end', pointerEvents:'none'}, '🔔'));
             }),
+            // Alert lines: one per price alert on this item. Drag to move, click to edit.
+            canAlert && priceLineAlerts.map(a => {
+              const price = drag && drag.id === a.id ? drag.price : a.price;
+              const y = py(price);
+              const sel = lineSel === a.id;
+              const label = `🔔 ${a.condition.endsWith('above') ? '↑' : '↓'} ${fmt.gp(price)}${a.condition.startsWith('live_') ? ' live' : ''}`;
+              if (y < PAD || y > PH - PAD) {
+                const up = y < PAD;
+                return h('text', {key:'al' + a.id, x:W - PAD - 2, y: up ? PAD + 10 : PH - PAD - 3, fontSize:AXIS_FS, fill:T.gold, textAnchor:'end',
+                  stroke:T.panel, strokeWidth:3, paintOrder:'stroke', style:{cursor:'pointer'},
+                  onClick: e => { e.stopPropagation(); setLineSel(a.id); setEditPrice(String(a.price)); }},
+                  label + (up ? ' (above chart)' : ' (below chart)'));
+              }
+              return h('g', {key:'al' + a.id},
+                h('line', {x1:YLAB, x2:W - PAD, y1:y, y2:y, stroke:T.gold, strokeWidth: sel || (drag && drag.id === a.id) ? 2 : 1.2, strokeDasharray:'2,3', pointerEvents:'none'}),
+                h('text', {x:W - PAD - 2, y:y - 3, fontSize:AXIS_FS, fill:T.gold, textAnchor:'end', stroke:T.panel, strokeWidth:3, paintOrder:'stroke', pointerEvents:'none'}, label),
+                h('line', {x1:YLAB, x2:W - PAD, y1:y, y2:y, stroke:'transparent', strokeWidth:10, style:{cursor:'ns-resize'},
+                  onPointerDown: e => {
+                    if (addMode) return;
+                    e.stopPropagation();
+                    try { e.currentTarget.ownerSVGElement.setPointerCapture(e.pointerId); } catch {}
+                    setDrag({id: a.id, price: a.price, moved: false});
+                  }},
+                  h('title', null, lineAlertText(a) + '. Drag to move it, click to edit or remove it.')));
+            }),
+            // Where a new line would go (while placing one)
+            addMode && ghostPrice && (() => {
+              const y = py(ghostPrice);
+              if (y < PAD || y > PH - PAD) return null;
+              return h('g', {pointerEvents:'none'},
+                h('line', {x1:YLAB, x2:W - PAD, y1:y, y2:y, stroke:T.gold, strokeWidth:1, strokeDasharray:'2,3', opacity:0.6}),
+                h('text', {x:W - PAD - 2, y:y - 3, fontSize:AXIS_FS, fill:T.gold, textAnchor:'end', stroke:T.panel, strokeWidth:3, paintOrder:'stroke', opacity:0.8}, `🔔 ${fmt.gp(ghostPrice)}gp`));
+            })(),
           ),
           // Volume bars
           h('div', {style:{display:'flex', alignItems:'center', gap:8, marginLeft:YLAB+PAD, marginTop:4}},
@@ -3445,12 +3609,14 @@ function QuickAlertPopup({item, pos, onClose, onSaveAlert, onSaveReminder, toast
   const [price, setPrice] = useState('');
   const [pct, setPct] = useState('');
   const [signalType, setSignalType] = useState('SURGE');
+  const [indicator, setIndicator] = useState('ma90');
   const [dueDate, setDueDate] = useState('');
   const [message, setMessage] = useState('');
 
   const needsPrice  = ['above','below','live_above','live_below'].includes(condition);
   const needsPct    = ['pct_up','pct_down','score_above','stopped_falling'].includes(condition);
   const needsSignal = condition === 'signal';
+  const needsLine   = condition === 'line_above' || condition === 'line_below';
 
   const saveAlert = async () => {
     if (needsPrice  && !price)  { toast('Enter a price','error'); return; }
@@ -3459,6 +3625,7 @@ function QuickAlertPopup({item, pos, onClose, onSaveAlert, onSaveReminder, toast
       id: Date.now().toString(), item_name: item.name, condition,
       price: needsPrice ? Number(price) : 0, pct: needsPct ? Number(pct) : 0,
       signal_type: signalType, active: false,
+      ...(needsLine ? {indicator} : {}),
     };
     await window.genius?.saveAlert(a);
     onSaveAlert(a);
@@ -3509,6 +3676,9 @@ function QuickAlertPopup({item, pos, onClose, onSaveAlert, onSaveReminder, toast
       needsSignal && h('select',{className:'ge-input',value:signalType,onChange:e=>setSignalType(e.target.value)},
         ALERT_SIGNALS.map(s => h('option',{key:s,value:s},s))
       ),
+      needsLine && h('select',{className:'ge-input',value:indicator,onChange:e=>setIndicator(e.target.value)},
+        Object.entries(LINE_ALERT_LABELS).map(([k, l]) => h('option',{key:k,value:k},l))
+      ),
       h('button',{className:'ge-btn gold',onClick:saveAlert},'Add alert')
     ) : h('div',{style:{display:'flex',flexDirection:'column',gap:8}},
       h('input',{className:'ge-input', type:'date', value:dueDate, onChange:e=>setDueDate(e.target.value)}),
@@ -3518,7 +3688,7 @@ function QuickAlertPopup({item, pos, onClose, onSaveAlert, onSaveReminder, toast
   );
 }
 
-function DetailPanel({item, watchlist, onToggleWatch, onToggleHide, hiddenItems, onClose, onCategoryChange, notes, onSaveNote, allItems, dateFormat, onAddToPortfolio, panelWidth, populatedHistoryIds, devMode, onSelectItem, onSaveAlert, onSaveReminder, toast}) {
+function DetailPanel({item, watchlist, onToggleWatch, onToggleHide, hiddenItems, onClose, onCategoryChange, notes, onSaveNote, allItems, dateFormat, onAddToPortfolio, panelWidth, populatedHistoryIds, devMode, onSelectItem, onSaveAlert, onSaveReminder, toast, alerts, onDeleteAlert}) {
   // Item risk, worked out only for the item you open (one year of its saved prices).
   const [riskDays, setRiskDays] = useState(null);
   useEffect(() => {
@@ -3709,7 +3879,8 @@ function DetailPanel({item, watchlist, onToggleWatch, onToggleHide, hiddenItems,
   const itemUpdateRisks = updateRisksForPanel.filter(r => r.itemName.toLowerCase() === (item.name || '').toLowerCase());
 
   return h('div', {className:'detail-panel', style: panelWidth ? {width:panelWidth, minWidth:260} : undefined},
-    chartOpen && h(ChartModal, {item, onClose:()=>{setChartOpen(false);setChartDxpMode(false);}, dateFormat, populatedHistoryIds, showDxpOverlay:chartDxpMode}),
+    chartOpen && h(ChartModal, {item, onClose:()=>{setChartOpen(false);setChartDxpMode(false);}, dateFormat, populatedHistoryIds, showDxpOverlay:chartDxpMode,
+      alerts, onSaveAlert, onDeleteAlert, toast}),
     imageOpen && h(ImageModal, {name: item.name, detailUrl: item.iconDetailUrl, fallbackUrl: iconUrl, onClose:()=>setImageOpen(false)}),
     h('div', {className:'detail-top'},
       h('div', {className:'row-between', style:{marginBottom:6, flexWrap:'wrap', rowGap:6}},
@@ -7940,7 +8111,11 @@ const ALERT_CONDITIONS = [
   {value:'alch',       label:'Becomes alch-profitable'},
   {value:'score_above',label:'Opportunity Score rises above'},
   {value:'stopped_falling',label:'Stops falling (after dropping %)'},
+  {value:'line_above', label:'Price rises above a chart line'},
+  {value:'line_below', label:'Price falls below a chart line'},
 ];
+// Chart lines an alert can follow (same keys as CHART_OVERLAYS).
+const LINE_ALERT_LABELS = {ma30:'30-day average', ma90:'90-day average', ma200:'200-day average', med90:'90-day median'};
 const ALERT_SIGNALS = ['SURGE','DUMP','ACCUMULATION','DISTRIBUTION','FRENZY','HIGH_VOL','OVERPRICED','UNDERPRICED','WIDE_SPREAD'];
 
 function alertSummary(a) {
@@ -7955,6 +8130,8 @@ function alertSummary(a) {
     case 'alch':     return 'alch profit';
     case 'score_above': return `score > ${a.pct}`;
     case 'stopped_falling': return `stopped falling after -${a.pct}%`;
+    case 'line_above': return `price > ${LINE_ALERT_LABELS[a.indicator] || 'chart line'}`;
+    case 'line_below': return `price < ${LINE_ALERT_LABELS[a.indicator] || 'chart line'}`;
     default:         return a.condition;
   }
 }
@@ -8061,6 +8238,7 @@ function AlertsTab({items, removedItems, alerts, onSave, onDelete, toast, descri
       id: editId || Date.now().toString(),
       price:  needsPrice  ? Number(form.price) : 0,
       pct:    needsPct    ? Number(form.pct)   : 0,
+      ...((form.condition === 'line_above' || form.condition === 'line_below') ? {indicator: form.indicator || 'ma90'} : {}),
       // Alerts are edge-triggered (fires on false→true, auto-resets once
       // the condition goes false again — no manual re-arming needed for
       // normal use). Still reset `active` here on every save: startEdit
@@ -8116,6 +8294,14 @@ function AlertsTab({items, removedItems, alerts, onSave, onDelete, toast, descri
             h('select',{className:'ge-input',value:form.signal_type,onChange:set('signal_type')},
               ALERT_SIGNALS.map(s => h('option',{key:s,value:s},s))
             )
+          ),
+          (form.condition === 'line_above' || form.condition === 'line_below') && h('div',null,
+            h('label',{className:'form-lbl'},'Chart line'),
+            h('select',{className:'ge-input',value:form.indicator || 'ma90',onChange:set('indicator')},
+              Object.entries(LINE_ALERT_LABELS).map(([k, l]) => h('option',{key:k,value:k},l))
+            ),
+            h('div',{style:{fontSize:11,color:T.textDim,fontStyle:'italic',marginTop:4}},
+              'Fires when the price crosses the line you can turn on in the item\'s price chart. The line moves every day, so the alert follows it.')
           ),
           (form.condition === 'live_above' || form.condition === 'live_below') && h('div',{style:{fontSize:11,color:T.textDim,fontStyle:'italic'}},
             'Checks the real instant-buy/instant-sell price from the wiki\'s live prices API, not the regular price column — still only checked once per refresh cycle, not continuously.'
@@ -18260,7 +18446,8 @@ function App() {
             title:'Drag to resize',
           }),
           h(DetailPanel,{item:(selected && items.find(x => x.id === selected.id)) || selected,watchlist,onToggleWatch:toggleWatch,onToggleHide:toggleHide,hiddenItems,onClose:()=>setSelected(null),onCategoryChange:()=>{},notes,onSaveNote:(id,text)=>{window.genius?.saveNote(id,text);setNotes(n=>({...n,[id]:text}));},allItems:items,dateFormat:settings.dateFormat,onAddToPortfolio:pos=>setQuickAddPos(pos),panelWidth:detailPanelWidth,populatedHistoryIds,devMode:settings.devMode,onSelectItem:handleSelect,
-            onSaveAlert:upsertAlert, onSaveReminder:upsertReminder, toast}),
+            onSaveAlert:upsertAlert, onSaveReminder:upsertReminder, toast,
+            alerts, onDeleteAlert:id=>setAlerts(al=>al.filter(a=>a.id!==id))}),
         ),
       h(HistoryPopup,{state:historyPopup, onDismiss:()=>setHistoryPopup(null)}),
       !IS_PHONE && h(QuickSearch, {items, tabs: NAV.filter(n => n.id && n.label), onTab: id => { setTab(id); setSelected(null); }, onItem: it => setSelected(it)}),

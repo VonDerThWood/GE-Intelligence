@@ -5096,6 +5096,46 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
     return { hit: drop >= (minDropPct || 15) && flatDays >= 3 && now <= lo * 1.10, drop, hi, lo, now, flatDays };
   }
 
+  // Chart-line alerts (3.2.0): today's value of a chart line, worked out from the
+  // saved guide history exactly as the price chart draws it (renderer CHART_OVERLAYS):
+  // one price per day, ma30/ma90/ma200 = plain averages, med90 = 90-day median.
+  const INDICATOR_LABELS = { ma30: '30-day average', ma90: '90-day average', ma200: '200-day average', med90: '90-day median' };
+  async function indicatorNow(itemId, key) {
+    const n = { ma30: 30, ma90: 90, ma200: 200, med90: 90 }[key];
+    if (!itemId || !n) return null;
+    // Straight from the file if the populated-ids scan hasn't finished yet (early after start).
+    const pts = (await getHistoryPoints(itemId).catch(() => null))
+      || (await storage.readDirItem(historyDir, String(itemId)).catch(() => null));
+    if (!pts || !pts.length) return null;
+    const byDay = {};
+    for (const p of pts) {
+      const v = p.price ?? p.high ?? p.low;
+      if (!v) continue;
+      const t = typeof p.timestamp === 'number' ? p.timestamp * (p.timestamp < 1e12 ? 1000 : 1) : new Date(p.timestamp).getTime();
+      const d = new Date(t).toDateString();
+      if (!byDay[d] || t > byDay[d].t) byDay[d] = { t, v };
+    }
+    const vals = Object.values(byDay).sort((a, b) => a.t - b.t).map(x => x.v);
+    if (vals.length < n) return null;
+    const w = vals.slice(-n);
+    if (key === 'med90') return w.sort((a, b) => a - b)[45];
+    return w.reduce((s, v) => s + v, 0) / n;
+  }
+  // { alertId: today's line value } for chart-line alerts; the phone's bridge sends
+  // these to the background runner, which has no price history of its own.
+  async function getAlertIndicatorLevels() {
+    const alerts = (await storage.readJSON(alertsFile, [])).filter(a => a.condition === 'line_above' || a.condition === 'line_below');
+    const out = {};
+    if (!alerts.length) return out;
+    const idByName = {};
+    for (const it of ((await getData()).items || [])) idByName[it.name.toLowerCase()] = it.id;
+    for (const a of alerts) {
+      const v = await indicatorNow(idByName[(a.item_name || '').toLowerCase()], a.indicator);
+      if (v != null) out[a.id] = Math.round(v);
+    }
+    return out;
+  }
+
   function _alertConditionHit(alert, item, ctx) {
     const condition = alert.condition || 'above';
     const price = item.high || item.low || 0;
@@ -5115,6 +5155,9 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
     if (condition === 'alch') return signals.includes('ALCH');
     if (condition === 'score_above') return item.score != null && item.score >= pct;
     if (condition === 'stopped_falling') return !!ctx?.hit;
+    // Chart-line alerts compare the guide price (what the chart draws) with the line.
+    if (condition === 'line_above') return ctx?.level != null && price > 0 && price > ctx.level;
+    if (condition === 'line_below') return ctx?.level != null && price > 0 && price < ctx.level;
     return false;
   }
 
@@ -5135,6 +5178,8 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
       case 'alch':       return `${name} is now alch-profitable — price: ${_fmtGpAlert(price)}gp`;
       case 'score_above': return `${name} Opportunity Score rose above ${alert.pct||0} — now ${item.score ?? '—'}`;
       case 'stopped_falling': return ctx ? `${name} looks like it has stopped falling: down ${ctx.drop.toFixed(0)}% from its 30-day high (${_fmtGpAlert(ctx.hi)}gp), no new low for ${ctx.flatDays} days, now ${_fmtGpAlert(ctx.now)}gp` : `${name} has stopped falling`;
+      case 'line_above': return `${name} rose above its ${INDICATOR_LABELS[alert.indicator] || 'chart line'} (${_fmtGpAlert(ctx?.level)}gp), now ${_fmtGpAlert(price)}gp`;
+      case 'line_below': return `${name} fell below its ${INDICATOR_LABELS[alert.indicator] || 'chart line'} (${_fmtGpAlert(ctx?.level)}gp), now ${_fmtGpAlert(price)}gp`;
       default:           return `${name} alert triggered`;
     }
   }
@@ -5169,7 +5214,10 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
     for (const a of alerts) {
       const item = priceMap[(a.item_name || '').toLowerCase()];
       if (!item) continue;
-      const ctx = a.condition === 'stopped_falling' ? await stoppedFallingInfo(item, a.pct).catch(() => null) : null;
+      const isLine = a.condition === 'line_above' || a.condition === 'line_below';
+      const ctx = a.condition === 'stopped_falling' ? await stoppedFallingInfo(item, a.pct).catch(() => null)
+        : isLine ? { level: await indicatorNow(item.id, a.indicator).catch(() => null) } : null;
+      if (isLine && ctx.level == null) continue; // no history yet: leave its state alone
       const hit = _alertConditionHit(a, item, ctx);
       const wasActive = !!a.active;
       if (hit && !wasActive) {
@@ -5801,7 +5849,7 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
     clearBackgroundErrors: async () => { store.set('backgroundErrors', []); return { success: true }; },
     recordNetWorth: withUserData(recordNetWorth), getNetWorthHistory, buildCsvExport: withUserData(buildCsvExport),
     // alerts
-    getAlerts, saveAlert: withUserData(saveAlert), deleteAlert: withUserData(deleteAlert), getTriggeredAlerts: toInbox('mine', 'price_alert', withUserData(getTriggeredAlerts)), markAlertsFiredInBackground: withUserData(markAlertsFiredInBackground),
+    getAlerts, getAlertIndicatorLevels, saveAlert: withUserData(saveAlert), deleteAlert: withUserData(deleteAlert), getTriggeredAlerts: toInbox('mine', 'price_alert', withUserData(getTriggeredAlerts)), markAlertsFiredInBackground: withUserData(markAlertsFiredInBackground),
     // overrides
     getOverrides, saveOverrides,
     // misc

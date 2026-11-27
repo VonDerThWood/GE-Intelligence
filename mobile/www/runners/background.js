@@ -333,6 +333,7 @@ addEventListener('checkNotifications', async (resolve, reject) => {
       const active = getJSON('rb_alertActive', {});
       const fired = getJSON('rb_alertFired', []);
       const gp = n => Math.round(n).toLocaleString();
+      const LINE_LABELS = { ma30: '30-day average', ma90: '90-day average', ma200: '200-day average', med90: '90-day median' };
       for (const a of alerts) {
         const entry = dump && dump[String(a.itemId)];
         const price = entry && typeof entry === 'object' ? entry.price : null;
@@ -350,6 +351,9 @@ addEventListener('checkNotifications', async (resolve, reject) => {
           case 'live_above': if (liveRef != null) { hit = liveRef > t; msg = a.name + ' live price rose above ' + gp(t) + 'gp, now ' + gp(liveRef) + 'gp'; } break;
           case 'live_below': if (liveRef != null) { hit = liveRef < t; msg = a.name + ' live price fell below ' + gp(t) + 'gp, now ' + gp(liveRef) + 'gp'; } break;
           case 'pct_up':     if (chg != null) { hit = chg >= pct; msg = a.name + ' up +' + chg.toFixed(2) + '% today (threshold +' + pct + '%)'; } break;
+          // Chart-line alerts: `level` is the line's value, worked out by the app at its last sync.
+          case 'line_above': if (price && a.level) { hit = price > a.level; msg = a.name + ' rose above its ' + (LINE_LABELS[a.indicator] || 'chart line') + ' (' + gp(a.level) + 'gp), now ' + gp(price) + 'gp'; } break;
+          case 'line_below': if (price && a.level) { hit = price < a.level; msg = a.name + ' fell below its ' + (LINE_LABELS[a.indicator] || 'chart line') + ' (' + gp(a.level) + 'gp), now ' + gp(price) + 'gp'; } break;
           case 'pct_down':   if (chg != null) { hit = chg <= -Math.abs(pct); msg = a.name + ' down ' + chg.toFixed(2) + '% today (threshold -' + Math.abs(pct) + '%)'; } break;
         }
         if (hit == null) continue; // no price this run: leave state alone
