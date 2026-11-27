@@ -273,11 +273,38 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
 
   async function getHistoryPoints(itemId) {
     const key = String(itemId);
-    if (historyData[key]) return historyData[key];
+    if (historyData[key]) return trimPrelaunch(historyData[key]);
     if (!historyPopulatedIds.has(key)) return null;
     const data = await storage.readDirItem(historyDir, key);
     if (data) historyData[key] = data;
-    return data;
+    return trimPrelaunch(data);
+  }
+
+  // Pre-release placeholder prices (2026-11-26): the guide history of some items starts
+  // months before they existed, at a flat made-up price with no trades. Large crate
+  // (vintage components), released 2020-03-30, has 1,000gp daily from 2019-10-05, then
+  // jumps to 12.4M on 2020-04-09: that made "All-time low 1.0K (10/04/2019)". Drops a
+  // flat (within 10%), zero-volume run of 14+ days at the start that ends in a 5x+ jump.
+  // The saved file is untouched; only what's read from it.
+  const prelaunchMemo = new WeakMap(); // array -> trimmed array (runs on every history read)
+  function trimPrelaunch(points) {
+    if (!points || points.length < 15) return points;
+    if (prelaunchMemo.has(points)) return prelaunchMemo.get(points);
+    const ts = p => typeof p.timestamp === 'number' ? p.timestamp : new Date(p.timestamp).getTime();
+    // Files are normally oldest-first already; only sort when they aren't.
+    let sorted = points;
+    for (let i = 1; i < points.length; i++) if (ts(points[i]) < ts(points[i - 1])) { sorted = [...points].sort((a, b) => ts(a) - ts(b)); break; }
+    const pr = p => p.price ?? p.high ?? p.low ?? 0;
+    let out = points, lo = Infinity, hi = 0;
+    for (let i = 0; i < Math.min(sorted.length, 1000); i++) {
+      const p = sorted[i], v = pr(p);
+      if (i >= 14 && v > 0 && (v >= hi * 5 || v <= lo / 5)) { out = sorted.slice(i); break; }
+      if (p.volume || !(v > 0)) break;
+      lo = Math.min(lo, v); hi = Math.max(hi, v);
+      if (hi > lo * 1.1) break;
+    }
+    prelaunchMemo.set(points, out);
+    return out;
   }
 
   // Precomputes the two lightweight per-item summaries run.js's own price
@@ -1066,7 +1093,7 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
           try { await storage.writeJSON(athCacheFile, athCache); } catch (e) { noteError('save ath_cache')(e); }
         }
       }
-      return athCache[key].data;
+      return trimPrelaunch(athCache[key].data);
     }
     if (hist && hist.length) {
       const data = hist.map(p => ({timestamp:p.timestamp, high:p.price||p.high, low:p.price||p.low, volume:p.volume||0}));
@@ -1077,7 +1104,7 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
     // the series from what the fetch just stored (fetchHistoryForItem
     // fills historyData but never athCache itself).
     await fetchHistoryForItem(itemId);
-    const fetched = historyData[key];
+    const fetched = trimPrelaunch(historyData[key]);
     if (fetched && fetched.length) {
       const data = fetched.map(p => ({timestamp:p.timestamp, high:p.price||p.high, low:p.price||p.low, volume:p.volume||0}));
       athCache[key] = { data };

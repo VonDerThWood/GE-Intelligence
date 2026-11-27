@@ -25720,11 +25720,37 @@
         }
         async function getHistoryPoints(itemId) {
           const key = String(itemId);
-          if (historyData[key]) return historyData[key];
+          if (historyData[key]) return trimPrelaunch(historyData[key]);
           if (!historyPopulatedIds.has(key)) return null;
           const data = await storage2.readDirItem(historyDir, key);
           if (data) historyData[key] = data;
-          return data;
+          return trimPrelaunch(data);
+        }
+        const prelaunchMemo = /* @__PURE__ */ new WeakMap();
+        function trimPrelaunch(points) {
+          if (!points || points.length < 15) return points;
+          if (prelaunchMemo.has(points)) return prelaunchMemo.get(points);
+          const ts = (p) => typeof p.timestamp === "number" ? p.timestamp : new Date(p.timestamp).getTime();
+          let sorted = points;
+          for (let i = 1; i < points.length; i++) if (ts(points[i]) < ts(points[i - 1])) {
+            sorted = [...points].sort((a, b) => ts(a) - ts(b));
+            break;
+          }
+          const pr = (p) => p.price ?? p.high ?? p.low ?? 0;
+          let out = points, lo = Infinity, hi = 0;
+          for (let i = 0; i < Math.min(sorted.length, 1e3); i++) {
+            const p = sorted[i], v = pr(p);
+            if (i >= 14 && v > 0 && (v >= hi * 5 || v <= lo / 5)) {
+              out = sorted.slice(i);
+              break;
+            }
+            if (p.volume || !(v > 0)) break;
+            lo = Math.min(lo, v);
+            hi = Math.max(hi, v);
+            if (hi > lo * 1.1) break;
+          }
+          prelaunchMemo.set(points, out);
+          return out;
         }
         const liveHistory = createLiveHistory({ dataDir, platform });
         const recentPrices = createRecentPrices();
@@ -26264,7 +26290,7 @@
                 }
               }
             }
-            return athCache[key].data;
+            return trimPrelaunch(athCache[key].data);
           }
           if (hist && hist.length) {
             const data = hist.map((p) => ({ timestamp: p.timestamp, high: p.price || p.high, low: p.price || p.low, volume: p.volume || 0 }));
@@ -26272,7 +26298,7 @@
             return data;
           }
           await fetchHistoryForItem(itemId);
-          const fetched = historyData[key];
+          const fetched = trimPrelaunch(historyData[key]);
           if (fetched && fetched.length) {
             const data = fetched.map((p) => ({ timestamp: p.timestamp, high: p.price || p.high, low: p.price || p.low, volume: p.volume || 0 }));
             athCache[key] = { data };
