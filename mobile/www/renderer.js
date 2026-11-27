@@ -1155,6 +1155,11 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
   const [zoomFrom, setZoomFrom] = useState('');
   const [zoomTo, setZoomTo] = useState('');
   const [zoomWindow, setZoomWindow] = useState(null); // [startIdx, endIdx] into timeseries
+  // Replay mode (3.2.0): the chart stops at replay.idx (an index into the full
+  // timeseries) and only moves forward when you step or play, so you can practise
+  // calls without seeing what happened next. trades: [{type:'buy'|'sell', idx, price}].
+  const [replay, setReplay] = useState(null); // null | {idx, trades, playing}
+  const [replayStart, setReplayStart] = useState('');
   const zoomCenterRef = React.useRef(0.5); // 0-1 fraction of chart where cursor is
   const pinchRef = React.useRef(null); // last two-finger distance, for pinch-to-zoom on touch devices
   const [dxpEvents, setDxpEvents] = useState([]);
@@ -1255,7 +1260,7 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
   // Alert lines (3.2.0). addMode: the next click on the chart places a line.
   // drag: {id, price, moved} while a line is being dragged. lineSel: the alert id
   // (or 'ov:<key>' for a moving-average line) shown in the edit row under the toggles.
-  const canAlert = !!onSaveAlert && !item.untradeable;
+  const canAlert = !!onSaveAlert && !item.untradeable && !replay;
   const [addMode, setAddMode] = useState(false);
   const [ghostPrice, setGhostPrice] = useState(null);
   const [drag, setDrag] = useState(null);
@@ -1289,6 +1294,52 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
     if (!price || price === a.price) return;
     await saveLineAlert({...a, price, condition: lineCondition(price, a.condition.startsWith('live_')), active: false});
   };
+  // ── Replay mode ──
+  const rTs = p => p.timestamp * (p.timestamp < 1e12 ? 1000 : 1);
+  const rPrice = i => { const p = timeseries?.[i]; return p ? (p.price ?? p.high ?? p.low ?? 0) : 0; };
+  const rDate = i => timeseries?.[i] ? new Date(rTs(timeseries[i])).toLocaleDateString() : '';
+  const rLast = timeseries ? timeseries.length - 1 : 0;
+  const startReplay = () => {
+    if (!timeseries || timeseries.length < 30) { toast?.('Not enough price history to replay this item', 'error'); return; }
+    // Default start: a year ago (or 30 days in, for newer items).
+    const want = replayStart ? new Date(replayStart + 'T12:00:00').getTime() : Date.now() - 365 * 86400000;
+    let idx = 29;
+    for (let i = 0; i < timeseries.length; i++) if (rTs(timeseries[i]) <= want) idx = i;
+    idx = Math.max(29, Math.min(rLast - 1, idx));
+    setReplay({idx, startIdx: idx, trades: [], playing: false});
+    setHoverIdx(null); setZoomWindow(null); setAddMode(false); setLineSel(null);
+  };
+  const stepReplay = n => setReplay(r => r && ({...r, idx: Math.max(0, Math.min(rLast, r.idx + n)), playing: r.idx + n >= rLast ? false : r.playing}));
+  useEffect(() => {
+    if (!replay?.playing) return;
+    const t = setInterval(() => setReplay(r => {
+      if (!r || !r.playing) return r;
+      if (r.idx >= rLast) return {...r, playing: false};
+      return {...r, idx: r.idx + 1};
+    }), 180);
+    return () => clearInterval(t);
+  }, [replay?.playing, rLast]);
+  // Paper trades: all-in, one position at a time. Sells pay the 2% GE tax (none under 50gp).
+  const holding = replay && replay.trades.length && replay.trades[replay.trades.length - 1].type === 'buy' ? replay.trades[replay.trades.length - 1] : null;
+  const netSell = p => p >= 50 ? p * 0.98 : p;
+  const replayResults = (() => {
+    if (!replay) return null;
+    const closed = [];
+    let mult = 1;
+    for (let i = 0; i < replay.trades.length; i++) {
+      const t = replay.trades[i];
+      if (t.type !== 'sell') continue;
+      const b = replay.trades[i - 1];
+      const r = netSell(t.price) / b.price;
+      mult *= r;
+      closed.push({buy: b, sell: t, pct: (r - 1) * 100});
+    }
+    const open = holding ? (netSell(rPrice(replay.idx)) / holding.price - 1) * 100 : null;
+    if (holding) mult *= netSell(rPrice(replay.idx)) / holding.price;
+    const first = replay.trades[0];
+    const hold = first ? (netSell(rPrice(replay.idx)) / first.price - 1) * 100 : null;
+    return {closed, open, total: replay.trades.length ? (mult - 1) * 100 : null, hold};
+  })();
   const removeLine = async a => {
     await window.genius?.deleteAlert(a.id);
     onDeleteAlert?.(a.id);
@@ -1461,6 +1512,11 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
   };
 
   const activePoints = useMemo(() => {
+    // Replay: the chosen range's worth of days, ending at the replay day (never later).
+    if (replay && timeseries) {
+      const win = chartView === 'alltime' || range > 365 ? 365 : range;
+      return timeseries.slice(Math.max(0, replay.idx - win + 1), replay.idx + 1);
+    }
     // 5y zooms into `points` (already filtered to the last 5 years); All
     // Time zooms into the full `timeseries`. Neither the date-picker
     // fields nor zoomWindow exist/apply outside these two — every other
@@ -1484,7 +1540,7 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
       const t = p.timestamp * (p.timestamp < 1e12 ? 1000 : 1);
       return t >= (isNaN(fromMs) ? -Infinity : fromMs) && t <= (isNaN(toMs) ? Infinity : toMs);
     });
-  }, [chartView, timeseries, points, range, zoomFrom, zoomTo, zoomWindow]);
+  }, [chartView, timeseries, points, range, zoomFrom, zoomTo, zoomWindow, replay?.idx, !!replay]);
   const prices  = activePoints.map(p => p.price ?? p.high ?? p.low ?? 0);
   const volumes = activePoints.map(p => p.volume || 0);
   const minP = Math.min(...prices), maxP = Math.max(...prices);
@@ -1674,7 +1730,50 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
           title:'Click the chart where you want a line. GEnius alerts you when the price crosses it. Drag a line to move it; click it to edit or remove it.',
           style:{padding:'2px 8px', fontSize:11, cursor:'pointer', borderRadius:3, marginLeft:'auto',
             background: addMode ? 'rgba(201,168,76,0.25)' : 'transparent', border:'1px solid ' + (addMode ? T.gold : T.border), color: addMode ? T.gold : T.textDim}},
-          addMode ? 'Click the chart… (cancel)' : '🔔 + Alert line')),
+          addMode ? 'Click the chart… (cancel)' : '🔔 + Alert line'),
+        timeseries && !item.untradeable && h('button', {onClick:() => replay ? setReplay(null) : startReplay(),
+          title:'Rewind this item to a past date and step forward day by day without seeing what comes next. Practise buying and selling, then see how you did.',
+          style:{padding:'2px 8px', fontSize:11, cursor:'pointer', borderRadius:3, marginLeft: canAlert ? 0 : 'auto',
+            background: replay ? 'rgba(100,181,246,0.2)' : 'transparent', border:'1px solid ' + (replay ? T.blue : T.border), color: replay ? T.blue : T.textDim}},
+          replay ? '⏹ Exit replay' : '⏪ Replay')),
+
+      // Replay controls
+      replay && timeseries && (() => {
+        const btn = (label, onClick, opts = {}) => h('button', {onClick, disabled:opts.disabled, title:opts.title,
+          style:{padding:'3px 9px', fontSize:12, cursor: opts.disabled ? 'default' : 'pointer', borderRadius:3, opacity: opts.disabled ? 0.4 : 1,
+            background: opts.bg || 'transparent', border:'1px solid ' + (opts.color || T.border), color: opts.color || T.text}}, label);
+        const price = rPrice(replay.idx), atEnd = replay.idx >= rLast;
+        const pct = v => v == null ? '—' : h('span', {style:{color: v >= 0 ? T.green : T.red}}, (v >= 0 ? '+' : '') + v.toFixed(1) + '%');
+        const res = replayResults;
+        return h('div', {style:{margin:'4px 4px 0', padding:'8px 10px', background:T.panel2, border:'1px solid ' + T.blue, borderRadius:4, fontSize:12}},
+          h('div', {style:{display:'flex', alignItems:'center', gap:6, flexWrap:'wrap'}},
+            h('span', {style:{color:T.blue, fontWeight:600}}, '⏪ Replay'),
+            h('span', {style:{color:T.textDim}}, 'from'),
+            h('input', {type:'date', value: replayStart || new Date(rTs(timeseries[replay.startIdx ?? replay.idx])).toISOString().slice(0, 10),
+              onChange: e => setReplayStart(e.target.value),
+              style:{background:T.panel, border:'1px solid ' + T.border, borderRadius:3, color:T.text, padding:'2px 6px', fontSize:11, colorScheme:'dark'}}),
+            btn('Restart', startReplay, {title:'Start again from this date, clearing your trades'}),
+            h('span', {style:{flex:1}}),
+            btn('−7d', () => stepReplay(-7)), btn('−1d', () => stepReplay(-1)),
+            btn(replay.playing ? '❚❚' : '▶', () => setReplay(r => ({...r, playing: !r.playing})), {disabled: atEnd, color:T.blue, title: replay.playing ? 'Pause' : 'Play: one day every moment'}),
+            btn('+1d', () => stepReplay(1), {disabled: atEnd}), btn('+7d', () => stepReplay(7), {disabled: atEnd})),
+          h('div', {style:{display:'flex', alignItems:'center', gap:10, flexWrap:'wrap', marginTop:8}},
+            h('span', null, h('span', {style:{color:T.textDim}}, 'Day: '), h('b', null, rDate(replay.idx))),
+            h('span', null, h('span', {style:{color:T.textDim}}, 'Price: '), h('b', {style:{color:T.gold}}, fmt.gp(price) + 'gp')),
+            h('span', {style:{flex:1}}),
+            !holding && btn('Buy here', () => setReplay(r => ({...r, trades: [...r.trades, {type:'buy', idx:r.idx, price:rPrice(r.idx)}]})), {disabled: atEnd || !price, color:T.green}),
+            holding && h('span', null, h('span', {style:{color:T.textDim}}, `Holding since ${rDate(holding.idx)} at ${fmt.gp(holding.price)}gp: `), pct(res.open)),
+            holding && btn('Sell here', () => setReplay(r => ({...r, trades: [...r.trades, {type:'sell', idx:r.idx, price:rPrice(r.idx)}]})), {disabled: !price, color:T.red})),
+          res && res.total != null && h('div', {style:{marginTop:8, paddingTop:6, borderTop:'1px solid ' + T.border, display:'flex', gap:14, flexWrap:'wrap', alignItems:'center'}},
+            h('span', null, h('span', {style:{color:T.textDim}}, 'Your trades: '), pct(res.total),
+              h('span', {style:{color:T.textDim}}, ` (${res.closed.length} sold${holding ? ', 1 open' : ''})`)),
+            h('span', null, h('span', {style:{color:T.textDim}}, 'Holding from your first buy: '), pct(res.hold)),
+            res.closed.length > 0 && h('span', {style:{color:T.textDim, fontSize:11}},
+              res.closed.slice(-4).map(c => `${fmt.gp(c.buy.price)}→${fmt.gp(c.sell.price)} (${c.pct >= 0 ? '+' : ''}${c.pct.toFixed(1)}%)`).join(' · '))),
+          atEnd && h('div', {style:{marginTop:6, color:T.blue}}, 'You\'ve reached today. ' + (res && res.total != null ? 'That\'s your result.' : 'Restart from an earlier date to practise.')),
+          h('div', {style:{marginTop:6, color:T.textDim, fontSize:10, fontStyle:'italic'}},
+            'Uses daily guide prices (there are no live buy/sell prices that far back), all-in, with the 2% GE tax on each sale. Real offers would fill at different prices. Practice only, not a prediction.'));
+      })(),
 
       // Edit row for the selected alert line / moving-average line
       canAlert && lineSel && (() => {
@@ -1895,7 +1994,7 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
               })
             ),
             // Typical range band + tested levels (Chart analysis)
-            analysis && (analysis.status === 'ok' || analysis.alch) && (() => {
+            !replay && analysis && (analysis.status === 'ok' || analysis.alch) && (() => {
               const clampY = y => Math.max(PAD, Math.min(PH - PAD, y));
               const out = [];
               const t = analysis.typical;
@@ -1994,6 +2093,16 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
                   }},
                   h('title', null, lineAlertText(a) + '. Drag to move it, click to edit or remove it.')));
             }),
+            // Replay: your paper buys (▲ green) and sells (▼ red)
+            replay && (() => {
+              const win = chartView === 'alltime' || range > 365 ? 365 : range;
+              const start = Math.max(0, replay.idx - win + 1);
+              return replay.trades.filter(t => t.idx >= start && t.idx <= replay.idx).map((t, i) => {
+                const x = px(t.idx - start), y = py(t.price), buy = t.type === 'buy';
+                const d = buy ? `M ${x} ${y + 4} l -5 9 l 10 0 z` : `M ${x} ${y - 4} l -5 -9 l 10 0 z`;
+                return h('path', {key:'rt' + i, d, fill: buy ? T.green : T.red, stroke:T.panel, strokeWidth:1, pointerEvents:'none'});
+              });
+            })(),
             // Where a new line would go (while placing one)
             addMode && ghostPrice && (() => {
               const y = py(ghostPrice);
@@ -2008,7 +2117,7 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
             h('div', {style:{fontSize:9, color:T.textDim}}, 'VOLUME'),
             maxV > 0 && h('div', {style:{fontSize:9, color:T.textDim}},
               '— today: ', h('span', {style:{color:T.blue}}, (volumes[volumes.length-1]||0).toLocaleString()),
-              item.avgVolume ? [' · 90d avg: ', h('span', {key:'avg', style:{color:T.textDim}}, Math.round(item.avgVolume).toLocaleString())] : null,
+              item.avgVolume && !replay ? [' · 90d avg: ', h('span', {key:'avg', style:{color:T.textDim}}, Math.round(item.avgVolume).toLocaleString())] : null,
             ),
           ),
           h('svg', {
@@ -2027,7 +2136,7 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
             h('line', {x1:YLAB, x2:YLAB, y1:0, y2:VH, stroke:'rgba(255,255,255,0.1)', strokeWidth:1}),
             maxV > 0 && h('text', {x:YLAB-4, y:AXIS_FS-1, fontSize:AXIS_FS-1, fill:T.textDim, textAnchor:'end'}, fmt.gp(maxV)),
             maxV > 0 && h('text', {x:YLAB-4, y:VH-2, fontSize:AXIS_FS-1, fill:T.textDim, textAnchor:'end'}, '0'),
-            item.avgVolume && h('line', {
+            item.avgVolume && !replay && h('line', {
               x1:YLAB, x2:W-PAD, y1:vy(item.avgVolume), y2:vy(item.avgVolume),
               stroke:`${T.gold}55`, strokeWidth:1, strokeDasharray:'3,3',
             }),
@@ -2057,6 +2166,11 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
           ),
         ),
 
+        // Replay hides everything below the chart: live prices, today's stats,
+        // all-time highs/lows and seasonal averages would all give away what happens next.
+        replay ? h('div', {style:{marginTop:10, fontSize:11, color:T.textDim, fontStyle:'italic'}},
+          'Live prices, stats and seasonal averages are hidden during replay, so they don\'t give away what happens next.')
+        : h(React.Fragment, null,
         // Signal badges — same ones shown in the side detail panel,
         // surfaced here too so they're visible while looking at the
         // chart instead of having to glance back over at the panel.
@@ -2258,6 +2372,7 @@ function ChartModal({item, onClose, dateFormat, populatedHistoryIds, showDxpOver
             Math.round(seasonalData.yearsOfData*10)/10, '+ years of data.'
           )
         )
+        ) // end of the "hidden during replay" fragment
       )
     )
     ),
