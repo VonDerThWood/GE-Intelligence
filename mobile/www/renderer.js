@@ -17409,15 +17409,19 @@ function GeReaderModal({offer, items, toast, onClose, onSaved}) {
   // last 14 days, that this reader never logged (typed in by hand, or logged on another
   // device). Re-reading the offer then logged ALL of its fills again (2026-11-24: a
   // Dragon hatchet offer logged as 287 sold when only 50 were new, 237 double-counted).
+  // Also checked when the reader's own count exists (2026-11-26): that count said 367
+  // for Ben's hatchet offer after the Portfolio was corrected to 510 sold by hand, so it
+  // offered to log 144 more when only 37 were new. The larger of the two now wins.
+  // 30 days, not 14: that offer ran for two weeks and more.
   const offerEach = filled > 0 ? coins / filled / 0.98 : 0;
-  const priorSales = alreadySold || !(offerEach > 0) ? 0 : (portfolio.positions || [])
+  const priorSales = !(offerEach > 0) ? 0 : (portfolio.positions || [])
     .filter(p => p.status === 'sold' && (p.item_name || '').toLowerCase() === nameLow
-      && p.sold_at && Date.now() - Date.parse(p.sold_at) < 14 * 86400000
+      && p.sold_at && Date.now() - Date.parse(p.sold_at) < 30 * 86400000
       && Math.abs((p.sold_price || 0) / offerEach - 1) < 0.01)
     .reduce((s, p) => s + (p.sold_quantity || p.quantity || 0), 0);
   const [skipPrior, setSkipPrior] = useState(true);
-  const usePrior = priorSales > 0 && priorSales < filled && skipPrior;
-  const newSold = Math.max(0, filled - alreadySold - (usePrior ? priorSales : 0));
+  const usePrior = priorSales > alreadySold && priorSales <= filled && skipPrior;
+  const newSold = Math.max(0, filled - (usePrior ? priorSales : alreadySold));
   const finish = async msg => { toast(msg, 'success'); await onSaved(); onClose(); };
   // allowEmpty: a planner goal can start at 0 bought (2026-11-13: capture a
   // big bid right after placing it); a Portfolio position can't.
@@ -17468,7 +17472,7 @@ function GeReaderModal({offer, items, toast, onClose, onSaved}) {
     const sellPrice = received / 0.98 >= 50 ? received / 0.98 : received;
     const r = await window.genius.sellPosition({id:chosenPos.id, sell_price:sellPrice, quantity:qty});
     if (!r?.success) { toast('Could not save', 'error'); return; }
-    try { localStorage.setItem('genius_ge_sold_log', JSON.stringify({...geSoldLog(), [logKey]:alreadySold + qty})); } catch {}
+    try { localStorage.setItem('genius_ge_sold_log', JSON.stringify({...geSoldLog(), [logKey]:(usePrior ? priorSales : alreadySold) + qty})); } catch {}
     finish('Logged '+qty.toLocaleString()+' '+known.name+' sold');
   };
 
@@ -17518,11 +17522,11 @@ function GeReaderModal({offer, items, toast, onClose, onSaved}) {
             open.length > 1 && h('label', {style:{display:'block', fontSize:11, color:T.textDim, marginBottom:8}}, 'Which position',
               h('select', {className:'ge-input', value:chosenPos.id, onChange:e=>setPosId(e.target.value), style:{display:'block', width:'100%', marginTop:2}},
                 open.map(p => h('option', {key:p.id, value:p.id}, p.quantity.toLocaleString()+' at '+fmt.gp(Math.round(p.cost_basis)))))),
-            priorSales > 0 && priorSales < filled && h('label', {style:{display:'flex', gap:6, alignItems:'flex-start', fontSize:12, color:'#f0a030', marginBottom:8, cursor:'pointer'}},
+            priorSales > alreadySold && priorSales <= filled && h('label', {style:{display:'flex', gap:6, alignItems:'flex-start', fontSize:12, color:'#f0a030', marginBottom:8, cursor:'pointer'}},
               h('input', {type:'checkbox', checked:skipPrior, onChange:() => setSkipPrior(v => !v), style:{marginTop:2}}),
-              h('span', null, 'Your Portfolio already has '+priorSales.toLocaleString()+' '+(known?.name || f.name)+' sold at this price in the last 2 weeks. If those came from this same offer, only the '+(filled - priorSales).toLocaleString()+' new ones are logged (untick if they were a different offer).')),
+              h('span', null, 'Your Portfolio already has '+priorSales.toLocaleString()+' '+(known?.name || f.name)+' sold at this price in the last 30 days. If those came from this same offer, only the '+(filled - priorSales).toLocaleString()+' new ones are logged (untick if they were a different offer).')),
             h('div', {style:{fontSize:12, color:T.text, marginBottom:10}},
-              alreadySold ? alreadySold.toLocaleString()+' already logged from this offer. ' : '', 'Logs '+Math.min(newSold, chosenPos.quantity).toLocaleString()+' sold.'),
+              !usePrior && alreadySold ? alreadySold.toLocaleString()+' already logged from this offer. ' : '', 'Logs '+Math.min(newSold, chosenPos.quantity).toLocaleString()+' sold.'),
             h('button', {className:'ge-btn gold', onClick:saveSale}, 'Log sale'))
         : h('div', {style:{fontSize:12, color:'#f0a030'}}, 'No open position for this item to sell from.')),
 
