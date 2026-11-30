@@ -16063,19 +16063,22 @@ function ArchaeologyCalc({items}) {
         collProfit: cost == null ? null : value(a.c * 2) - cost, profit: cost == null ? null : value(bin) - cost };
     }).filter(a => a.cost != null);
     // Materials disassembled on their own (2026-11-10): each gives ancient
-    // components (most: always one, 80% historic / 20% classic), valued the same
-    // way as above, through crates with their padded parts and protective
-    // components already taken off.
+    // components at the wiki's listed chances (most: 16% historic + 4% classic =
+    // a 20% chance of one), valued the same way as above, through crates with
+    // their padded parts and protective components already taken off.
+    // 2026-11-29: the wiki's "always gives a special material" flag means the
+    // chance ignores junk, NOT one every time. We used to scale the chances up to
+    // 100%, which showed ~5x the real value: 5,000 disassembled gave 1,000
+    // components (809 historic, 191 classic), exactly the listed 20%.
     const byLower = {};
     for (const it of items) byLower[it.name.toLowerCase()] = it;
     const divine = buyOf('Divine charge');
     const autoDaCharge = divine == null ? null : divine / 3000 * 230 / 60;
     const materials = Object.entries(ARCHAEOLOGY_DATA.materials || {}).map(([name, m]) => {
-      const total = m.c.reduce((s, x) => s + x[2], 0);
       let value = 0;
       for (const [kind, n, chance] of m.c) {
         if (comp[kind] == null) { value = null; break; }
-        value += (m.always && total ? chance / total : chance) * n * comp[kind];
+        value += chance * n * comp[kind];
       }
       const sell = sellOf(name), buy = buyOf(name);
       const net = sell == null ? null : applyTax(sell);
@@ -16087,10 +16090,10 @@ function ArchaeologyCalc({items}) {
         // charge for 60 items an hour = 3.83 charge per item; 1 divine charge = 3,000.
         machineProfit: profit == null || autoDaCharge == null ? null : profit - autoDaCharge,
         volume: byLower[name.toLowerCase()]?.volume ?? null,
-        parts: m.c.map(([k, n, ch]) => `${Math.round((m.always && total ? ch / total : ch) * 100)}% ${k}`).join(', '),
+        parts: m.c.map(([k, n, ch]) => `${Math.round(ch * 100)}% ${k}`).join(', '),
         // Everything it disassembles into, for the chevron (2026-11-10).
         special: m.c.map(([k, n, ch]) => ({ name: k[0].toUpperCase() + k.slice(1) + ' components', qty: n,
-          chance: m.always && total ? ch / total : ch, each: comp[k] })),
+          chance: ch, each: comp[k] })),
         normal: m.n ? m.n.parts.map(([pn, ch]) => ({ name: pn, chance: ch, each: buyOf(pn) })) : [],
         junk: m.n?.junk ?? null, count: m.n?.count ?? null };
     }).filter(r => r.value != null);

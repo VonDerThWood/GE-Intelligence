@@ -91,7 +91,8 @@ async function pages(titles) {
 
   // Materials: what disassembling one gives (2026-11-10). The wiki's
   // Disassembly box lists ancient components as e.g. "Historic components[1]{16/100}",
-  // with alwaysgivesaspecialmaterial = yes meaning exactly one of them per material.
+  // alwaysgivesaspecialmaterial = yes means the chance ignores junk, NOT one every
+  // time (2026-11-29: 5,000 disassembled gave 1,000 components, the listed 20%).
   const matNames = [...new Set(Object.values(artefacts).flatMap(a => a.m.map(m => m[0])))];
   const materials = {};
   for (const [name, w] of Object.entries(await pages(matNames))) {
