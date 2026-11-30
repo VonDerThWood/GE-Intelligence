@@ -101,6 +101,15 @@ const run = async (name, fn) => { await fn(); t++; console.log(`ok  ${name}`); }
     assert.ok(pc.ids().includes('lost'), 'PC kept it');
     assert.ok(pixel.ids().includes('lost'), 'phone got it');
   });
+  await run('a captured sync message replayed later is refused (2026-11-30)', async () => {
+    let captured = null;
+    await pixel.sync.syncNow(async (u, b) => { captured = { u, b }; return post(u, b); });
+    assert.ok(captured && /\/sync\?d=/.test(captured.u), 'phone names itself in the URL');
+    const again = await post(captured.u, captured.b);
+    assert.strictEqual(again.status, 403);
+    assert.strictEqual(again.data.error, 'replay');
+    assert.strictEqual((await pixel.sync.syncNow(post)).success, true, 'a fresh sync still works');
+  });
   await run('a second phone gets the first phone\'s changes through the PC', async () => {
     const { code } = pc.sync.startPairing();
     assert.strictEqual((await pair(moto, code)).success, true);

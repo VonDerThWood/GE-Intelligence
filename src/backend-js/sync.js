@@ -121,6 +121,7 @@ function createSync({ dataDir, store, writePortfolio, buildExportBundle, withUse
 
   // ─── Hub (PC) ───────────────────────────────────────────────────────────
   let pairing = null;
+  const seenNonces = new Map(); // "<deviceId>:<n>" -> when first seen
   let queue = Promise.resolve();
   const inOrder = fn => { const run = queue.then(fn, fn); queue = run.catch(() => {}); return run; };
   const devices = () => store.get('syncDevices', {});
@@ -180,6 +181,7 @@ function createSync({ dataDir, store, writePortfolio, buildExportBundle, withUse
 
   // Answers one request. onHubChanged lets the desktop refresh its window.
   async function handleRequest(route, body, onHubChanged) {
+    route = String(route).split('?')[0];
     if (route === '/ping') return { status: 200, body: { app: 'genius-sync', v: 1 } };
     if (route === '/pair') return inOrder(() => handlePair(body || {}));
     if (route !== '/sync') return { status: 404, body: { error: 'not_found' } };
@@ -189,6 +191,17 @@ function createSync({ dataDir, store, writePortfolio, buildExportBundle, withUse
     let msg;
     try { msg = await open(key, body.c); } catch { return { status: 403, body: { error: 'not_paired' } }; }
     if (!fresh(msg.ts)) return { status: 403, body: { error: 'clock' } };
+    // Replay check (2026-11-30): each sync carries a one-time random n. Someone
+    // on the network could resend a captured message within the clock window;
+    // it's encrypted, so they can't read or change it, but it shouldn't be
+    // applied twice. Phones from before 3.2.0 send no n and are let through.
+    if (msg.n != null) {
+      const now = Date.now();
+      for (const [n, at] of seenNonces) if (now - at > 2 * CLOCK_SKEW_MS) seenNonces.delete(n);
+      const k = `${body.d}:${msg.n}`;
+      if (seenNonces.has(k)) return { status: 403, body: { error: 'replay' } };
+      seenNonces.set(k, now);
+    }
     const out = await inOrder(async () => {
       try { return await hubSync(body.d, msg.lastRev ?? null, msg.state); }
       catch (e) { return { error: 'hub_failed', detail: e.message }; }
@@ -232,7 +245,10 @@ function createSync({ dataDir, store, writePortfolio, buildExportBundle, withUse
     const lastRev = startOver ? null : c.lastRev;
     let r;
     try {
-      r = await post(`http://${c.host}:${c.port}/sync`, { d: c.deviceId, c: await seal(key, { ts: Date.now(), lastRev, state: mine }) });
+      // ?d= lets the PC know a paired phone is calling before it reads the body;
+      // n is a one-time number so a captured message can't be replayed.
+      r = await post(`http://${c.host}:${c.port}/sync?d=${encodeURIComponent(c.deviceId)}`,
+        { d: c.deviceId, c: await seal(key, { ts: Date.now(), n: newId(), lastRev, state: mine }) });
     } catch { return { error: 'unreachable' }; }
     if (r.status !== 200 || !r.data?.c) return { error: r.data?.error || 'unreachable' };
     const out = await open(key, r.data.c);

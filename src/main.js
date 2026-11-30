@@ -737,30 +737,78 @@ ipcMain.handle('get-item-stats', async (_, itemName) => api.getItemStats(itemNam
 ipcMain.handle('get-live-item-price', async (_, itemId) => api.getLiveItemPrice(itemId));
 // ─── Phone sync: LAN listener (protocol in backend-js/sync.js) ───────────────
 const SYNC_PORT = 48917;
+// Security review (2026-11-30): a paired phone may send its whole state (up to
+// 20MB), but anyone else on the network only gets a few KB before we stop
+// reading, so junk requests can't make GEnius parse huge bodies. The phone
+// names itself in the URL (/sync?d=<deviceId>) so this is decided before the
+// body is read; the body is still checked against that device's key.
 const SYNC_MAX_BODY = 20 * 1024 * 1024;
-let syncServer = null;
-function startSyncServer() {
-  if (syncServer) return;
-  syncServer = require('http').createServer((req, res) => {
-    const reply = (status, body) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
-    if (req.method !== 'POST') return reply(405, { error: 'post_only' });
-    const chunks = [];
-    let size = 0;
-    req.on('data', d => {
-      size += d.length;
-      if (size > SYNC_MAX_BODY) { reply(413, { error: 'too_big' }); req.destroy(); return; }
-      chunks.push(d);
-    });
-    req.on('end', async () => {
-      try {
-        const out = await api.sync.handleRequest(req.url, JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'),
-          () => notifyRenderer('fetch-complete', { mode: 'sync', timestamp: Date.now() }));
-        reply(out.status, out.body);
-      } catch { reply(400, { error: 'bad_request' }); }
+const SYNC_MAX_BODY_UNKNOWN = 64 * 1024;
+// Only listen on networks we trust (2026-11-30): the one(s) a phone was paired
+// on, plus any network Windows marks Private. Before, it listened on every
+// network, so a laptop on cafe Wi-Fi had the port open there too. Windows marks
+// most home Wi-Fi "Public" by default, so a Private-only rule would break sync.
+const syncServers = new Map(); // ip -> http.Server
+let syncNetTimer = null;
+function handleSyncHttp(req, res) {
+  const reply = (status, body) => { if (res.headersSent) return; res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)); };
+  if (req.method !== 'POST') return reply(405, { error: 'post_only' });
+  const url = new URL(req.url, 'http://x');
+  const known = url.pathname === '/sync' && !!api.sync.listDevices().find(d => d.id === url.searchParams.get('d'));
+  const cap = known ? SYNC_MAX_BODY : SYNC_MAX_BODY_UNKNOWN;
+  const chunks = [];
+  let size = 0, stopped = false;
+  req.on('data', d => {
+    if (stopped) return;
+    size += d.length;
+    if (size > cap) { stopped = true; reply(413, { error: 'too_big' }); req.destroy(); return; }
+    chunks.push(d);
+  });
+  req.on('end', async () => {
+    if (stopped) return;
+    try {
+      const out = await api.sync.handleRequest(url.pathname, JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'),
+        () => notifyRenderer('fetch-complete', { mode: 'sync', timestamp: Date.now() }));
+      reply(out.status, out.body);
+    } catch { reply(400, { error: 'bad_request' }); }
+  });
+}
+// The connected networks: name (usually the Wi-Fi name), Windows category and
+// this PC's IPv4 addresses on it. Empty if it can't be read (then we don't listen).
+function currentNetworks() {
+  if (process.platform !== 'win32') return Promise.resolve(localAddresses().map(ip => ({ name: 'lan', category: 'Private', ips: [ip] })));
+  const ps = "Get-NetConnectionProfile | ForEach-Object { [pscustomobject]@{ name = $_.Name; category = \"$($_.NetworkCategory)\"; ips = @(Get-NetIPAddress -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { $_.IPAddress }) } } | ConvertTo-Json -Compress -Depth 3";
+  return new Promise(resolve => {
+    require('child_process').execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true, timeout: 15000 }, (err, out) => {
+      if (err) { console.error('[sync] Could not read networks:', err.message); return resolve([]); }
+      try { const j = JSON.parse(String(out).trim() || '[]'); resolve((Array.isArray(j) ? j : [j]).map(n => ({ name: String(n.name || ''), category: String(n.category || ''), ips: [].concat(n.ips || []).map(String) }))); }
+      catch { resolve([]); }
     });
   });
-  syncServer.on('error', e => { console.error('[sync] Listener failed:', e.message); syncServer = null; });
-  syncServer.listen(SYNC_PORT, '0.0.0.0');
+}
+const trustedNetworks = () => store.get('syncTrustedNetworks', []);
+const isTrusted = n => n.category === 'Private' || n.category === 'DomainAuthenticated' || trustedNetworks().includes(n.name);
+async function refreshSyncListeners() {
+  const nets = await currentNetworks();
+  // Phones paired before this change: trust the network we're on now, once.
+  if (!store.get('syncTrustMigrated', false) && api.sync.listDevices().length && nets.length) {
+    store.set('syncTrustedNetworks', [...new Set([...trustedNetworks(), ...nets.map(n => n.name)])]);
+    store.set('syncTrustMigrated', true);
+  }
+  const want = new Set(nets.filter(isTrusted).flatMap(n => n.ips).filter(ip => /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)));
+  for (const [ip, srv] of syncServers) if (!want.has(ip)) { srv.close(); syncServers.delete(ip); }
+  for (const ip of want) {
+    if (syncServers.has(ip)) continue;
+    const srv = require('http').createServer(handleSyncHttp);
+    srv.on('error', e => { console.error('[sync] Listener failed on', ip, e.message); syncServers.delete(ip); });
+    srv.listen(SYNC_PORT, ip);
+    syncServers.set(ip, srv);
+  }
+  return nets;
+}
+function startSyncServer() {
+  if (!syncNetTimer) syncNetTimer = setInterval(() => refreshSyncListeners().catch(() => {}), 2 * 60 * 1000);
+  return refreshSyncListeners();
 }
 // Private (home network) IPv4 addresses, best guess first. Adapters from VMs
 // and VPNs tend to use 10.x or 172.x, so 192.168.x comes first.
@@ -772,9 +820,13 @@ function localAddresses() {
   return out.sort((a, b) => b.startsWith('192.168.') - a.startsWith('192.168.'));
 }
 ipcMain.handle('sync-start-pairing', async () => {
-  startSyncServer();
+  // Pairing here means trusting this network: sync only listens on trusted ones.
+  const nets = await currentNetworks();
+  const home = nets.filter(n => n.ips.some(ip => /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip)));
+  if (home.length) store.set('syncTrustedNetworks', [...new Set([...trustedNetworks(), ...home.map(n => n.name)])]);
+  await startSyncServer();
   const { code, expires } = api.sync.startPairing();
-  const addresses = localAddresses();
+  const addresses = [...syncServers.keys()].sort((a, b) => b.startsWith('192.168.') - a.startsWith('192.168.'));
   if (!addresses.length) return { error: 'This PC does not seem to be on a home network.' };
   const qr = await require('qrcode').toDataURL('genius-sync:' + addresses[0] + ':' + SYNC_PORT + ':' + code, { margin: 2, width: 260 });
   return { code, expires, host: addresses[0], otherHosts: addresses.slice(1), port: SYNC_PORT, qr };
