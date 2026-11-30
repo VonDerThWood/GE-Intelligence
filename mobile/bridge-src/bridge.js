@@ -350,7 +350,14 @@ const syncPost = async (url, data) => {
 async function runSync(opts) {
   const a = await ensureApi();
   const r = await a.sync.syncNow(syncPost, opts);
-  if (r.changed) emit('fetch-complete', { mode: 'sync', timestamp: Date.now() });
+  if (r.changed) {
+    emit('fetch-complete', { mode: 'sync', timestamp: Date.now() });
+    // Hand the synced positions/alerts/watchlist to the background runner now
+    // (2026-11-29: after a PC sync the app showed 20 positions but the
+    // background digest kept counting the old 13 until the next timer tick,
+    // which never comes while the app is off screen).
+    await syncRunnerState();
+  }
   return r;
 }
 // Google's scanner runs outside the app, so GEnius needs no camera permission.
@@ -528,7 +535,7 @@ async function buildGenius() {
     getChartAnalysis:       (id)    => a.getChartAnalysis(id),
     askItem:                (id, q) => a.askItem(id, q),
     listAutoBackups:        ()      => a.listAutoBackups(),
-    restoreAutoBackup:      (f)     => a.restoreAutoBackup(f),
+    restoreAutoBackup:      (f)     => a.restoreAutoBackup(f).then(r => { syncRunnerState(); return r; }),
     getFoodHeal:            (n)     => a.getFoodHeal(n),
     getDxpNews:             ()      => a.getDxpNewsDetections(),
     getNewsCalendar:        (opts)  => a.getNewsCalendar(opts),
@@ -593,7 +600,9 @@ async function buildGenius() {
         if (text == null) return { canceled: true };
         let bundle;
         try { bundle = JSON.parse(text); } catch { return { error: 'Unrecognised backup format.' }; }
-        return await a.applyImportBundle(bundle);
+        const r = await a.applyImportBundle(bundle);
+        syncRunnerState(); // background digest/alerts see the imported data (2026-11-29)
+        return r;
       } catch (e) {
         return { error: e.message };
       }
