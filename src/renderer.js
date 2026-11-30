@@ -17510,7 +17510,7 @@ function GeReaderModal({offer, items, toast, onClose, onSaved}) {
               const prevS = offers.length ? (chosenOffer?.spent || 0) : (goal.spent || 0);
               const addB = filled - prevB, addS = coins - prevS;
               return h('div', {style:{fontSize:12, color:T.text, marginBottom:10}}, 'Updates '+goal.item_name+' from '+prevB.toLocaleString()+' to '+filled.toLocaleString()+' bought',
-                addB > 0 ? h('span', {style:{color:T.green, fontWeight:600}}, ' (+'+addB.toLocaleString()+(addS > 0 ? ' for '+fmt.gp(addS)+'gp, '+fmt.gp(Math.round(addS / addB))+' each' : '')+')') : null, '.');
+                addB > 0 ? h('span', {style:{color:T.green, fontWeight:600}}, ' (+'+addB.toLocaleString()+(addS > 0 ? ' for '+fmt.gp(addS)+'gp, '+Math.round(addS / addB).toLocaleString()+' each' : '')+')') : null, '.'); // each: full number, not "1.5K" (2026-11-30)
             })(),
             updateLowers && h('div', {style:{fontSize:12, color:'#f0a030', marginBottom:8}}, 'Updating would LOWER the bought count, so this is probably a different offer (another account or a new bid). Add it as another offer instead.'),
             h('div', {style:{display:'flex', gap:6, flexWrap:'wrap'}},
