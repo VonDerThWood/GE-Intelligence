@@ -140,7 +140,9 @@ function isQuietNow(q = quietHoursSetting()) {
   return s < e ? (now >= s && now < e) : (now >= s || now < e);
 }
 
-async function fireNotification(title, body) {
+// fixedId: digests reuse one id (same as the background runner's), so a new
+// one replaces the last instead of stacking up (2026-11-30).
+async function fireNotification(title, body, fixedId) {
   await ensureNotificationPermission();
   try {
     // Quiet hours (2026-10-18): still shown, but on the silent channel
@@ -148,7 +150,7 @@ async function fireNotification(title, body) {
     const quiet = isQuietNow();
     await LocalNotifications.schedule({
       notifications: [{
-        id: Date.now() % 2147483647,
+        id: fixedId || Date.now() % 2147483647,
         title, body,
         schedule: { at: new Date(Date.now() + 100) },
         ...(quiet ? { channelId: 'genius_quiet' } : {}),
@@ -261,9 +263,9 @@ async function runNotificationChecks() {
     if (almanac.length) await syncRunnerState();
   } catch (e) { console.error('[GEnius] Almanac check failed:', e.message); }
   const digest = await a.getWatchlistDigest();
-  if (digest) await fireNotification(digest.title, digest.body);
+  if (digest) await fireNotification(digest.title, digest.body, 900002);
   const portfolioDigest = await a.getPortfolioDigest();
-  if (portfolioDigest) await fireNotification(portfolioDigest.title, portfolioDigest.body);
+  if (portfolioDigest) await fireNotification(portfolioDigest.title, portfolioDigest.body, 900001);
   for (const r of await a.getDueReminders()) await fireNotification(r.title, r.body);
   for (const g of await a.getBuyGoalNotifications()) await fireNotification(g.title, g.body);
   for (const d of await a.getDxpNewsNotifications()) await fireNotification(d.title, d.body);
@@ -778,6 +780,15 @@ async function startScheduler() {
 // Asked 5s in, once the window is up: asking during startup was dropped by
 // Android (the dialog never appeared).
 setTimeout(() => ensureNotificationPermission(), 5000);
+// The notification plugin saves every notification until it's delivered, and
+// re-sends saved ones later. Ones held back (Battery Saver) whose timer was then
+// wiped (force stop, app update) came back all at once: 8 old portfolio digests
+// on 2026-11-30. Ours are all "now", so anything still pending after a minute
+// is stale: drop it.
+LocalNotifications.getPending().then(({ notifications = [] }) => {
+  const stale = notifications.filter(n => !n.schedule?.at || new Date(n.schedule.at).getTime() < Date.now() - 60000);
+  if (stale.length) return LocalNotifications.cancel({ notifications: stale.map(n => ({ id: n.id })) });
+}).catch(e => console.error('[GEnius] Clearing stale notifications failed:', e.message));
 ensureApi().then(() => {
   if (store.get('liveMonitoring', false)) startLiveMonitoring().catch(e => console.error('[GEnius] Live monitoring start failed:', e.message));
 });
