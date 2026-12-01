@@ -357,14 +357,49 @@ function greyContrast(image) {
   }
   return nativeImage.createFromBitmap(px, size);
 }
-async function readGeImage(image) {
+async function readGeArea(image, names) {
   const { parseOffer, readOfferPasses } = require('./backend-js/ge-reader.js');
-  const names = ((await api.getData()).items || []).map(i => i.name);
   const { width } = image.getSize();
   return readOfferPasses(async scale => {
     const scaled = image.resize({ width: Math.round(width * scale), quality: 'best' });
     return parseOffer(await geOcr(greyContrast(scaled).toPNG(), scale === 2 ? 1 : 0), names);
   }, [1.5, 2, 1]);
+}
+// Where the offer box is on screen (2026-12-01). Reading the whole screen took
+// ~5s a pass on Ben's 3200x2000 screen; the box alone is a fraction of that. One
+// quick read of the screen at half size finds the offer's lines; the box is
+// remembered, so the next read tries that spot first.
+async function findGeOfferArea(image) {
+  const { width, height } = image.getSize();
+  const k = width > 2000 ? 0.5 : 1;
+  const small = greyContrast(image.resize({ width: Math.round(width * k), quality: 'good' }));
+  const worker = await geWorker(0);
+  const { data } = await worker.recognize(small.toPNG(), {}, { text: true, blocks: true });
+  return require('./backend-js/ge-reader.js').offerArea(data, width, height, k);
+}
+async function readGeImage(image) {
+  const names = ((await api.getData()).items || []).map(i => i.name);
+  const { width, height } = image.getSize();
+  const t0 = Date.now();
+  const saved = store.get('geReaderArea', null);
+  const fits = a => a && a.screenW === width && a.screenH === height;
+  if (fits(saved)) {
+    const offer = await readGeArea(image.crop(saved.rect), names);
+    if (offer.confirmed) { console.log(`[GE reader] saved area: ${Date.now() - t0} ms`); return offer; }
+  }
+  const rect = await findGeOfferArea(image).catch(() => null);
+  if (rect && rect.width > 100 && rect.height > 100) {
+    const offer = await readGeArea(image.crop(rect), names);
+    if (offer.confirmed) {
+      store.set('geReaderArea', { screenW: width, screenH: height, rect });
+      console.log(`[GE reader] found area: ${Date.now() - t0} ms`);
+      return offer;
+    }
+  }
+  // Couldn't pin it down: read the whole screen, as before.
+  const offer = await readGeArea(image, names);
+  console.log(`[GE reader] whole screen: ${Date.now() - t0} ms`);
+  return offer;
 }
 async function captureGeOffer() {
   if (geReadBusy) return;
@@ -392,6 +427,8 @@ function updateGeReaderShortcut() {
   const on = !!store.get('devMode', false);
   if (on && !globalShortcut.isRegistered(GE_READER_KEY)) {
     if (!globalShortcut.register(GE_READER_KEY, captureGeOffer)) console.error('[GE reader] shortcut unavailable');
+    // Load the readers ahead of time so the first Shift+PrtSc doesn't wait for them.
+    setTimeout(() => { geWorker(0).catch(() => {}); geWorker(1).catch(() => {}); }, 20000);
   } else if (!on && globalShortcut.isRegistered(GE_READER_KEY)) {
     globalShortcut.unregister(GE_READER_KEY);
   }
