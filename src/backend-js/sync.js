@@ -268,14 +268,33 @@ function createSync({ dataDir, store, writePortfolio, buildExportBundle, withUse
     if (!running) running = syncOnce(post, opts).catch(e => ({ error: e.message })).finally(() => { running = null; });
     return running;
   }
-  const clientStatus = () => { const c = clientInfo(); return c ? { paired: true, host: c.host, port: c.port, lastSyncAt: c.lastSyncAt } : { paired: false }; };
+  const clientStatus = () => { const c = clientInfo(); return c ? { paired: true, host: c.host, port: c.port, lastSyncAt: c.lastSyncAt, lastError: c.lastError || null, lastTryAt: c.lastTryAt || null } : { paired: false }; };
   const unpairClient = () => store.set('syncClient', null);
+  // The PC got a new Wi-Fi address (2026-11-30). Try each candidate that
+  // answers /ping as GEnius; keep the first one our key works with (a wrong PC
+  // can't open our sealed message, so it can't be fooled into syncing).
+  async function findHub(post, candidates, opts) {
+    const c = clientInfo();
+    if (!c) return { error: 'not_paired' };
+    for (const host of candidates) {
+      if (host === c.host) continue;
+      store.set('syncClient', { ...clientInfo(), host });
+      const r = await syncNow(post, opts);
+      if (r.success) return { ...r, movedTo: host };
+      store.set('syncClient', { ...clientInfo(), host: c.host });
+    }
+    return { error: 'unreachable' };
+  }
+  const noteResult = r => {
+    const c = clientInfo();
+    if (c) store.set('syncClient', { ...c, lastError: r?.error || null, lastTryAt: Date.now() });
+  };
 
   return {
     // hub
     startPairing, cancelPairing, handleRequest, listDevices, unpairDevice, getConflicts, clearConflicts,
     // phone
-    pairWith, syncNow, clientStatus, unpairClient,
+    pairWith, syncNow, clientStatus, unpairClient, findHub, noteResult,
     // shared with cloud-sync.js: the same safe read and backup-then-save
     state: { readState, applyIfChanged },
   };

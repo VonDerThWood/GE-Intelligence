@@ -110,6 +110,23 @@ const run = async (name, fn) => { await fn(); t++; console.log(`ok  ${name}`); }
     assert.strictEqual(again.data.error, 'replay');
     assert.strictEqual((await pixel.sync.syncNow(post)).success, true, 'a fresh sync still works');
   });
+  await run('a PC on a new address is found again, and only our own PC is accepted (2026-11-30)', async () => {
+    const good = pixel.store.get('syncClient').host;
+    pixel.store.set('syncClient', { ...pixel.store.get('syncClient'), host: '127.0.0.9' }); // old address, nothing there
+    const quick = (u, b) => u.includes('127.0.0.9') ? Promise.reject(new Error('timeout')) : post(u, b);
+    assert.strictEqual((await pixel.sync.syncNow(quick)).error, 'unreachable');
+    // A stranger's GEnius PC answers but can't open our message: skipped, host unchanged.
+    const stranger = http.createServer((req, res) => { res.writeHead(403); res.end('{"error":"not_paired"}'); });
+    await new Promise(r => stranger.listen(port, '127.0.0.2', r));
+    const r = await pixel.sync.findHub(quick, ['127.0.0.2', '127.0.0.1']);
+    stranger.close();
+    assert.strictEqual(r.success, true);
+    assert.strictEqual(r.movedTo, '127.0.0.1');
+    assert.strictEqual(pixel.store.get('syncClient').host, good);
+    const none = await pixel.sync.findHub(quick, ['127.0.0.9']);
+    assert.strictEqual(none.error, 'unreachable');
+    assert.strictEqual(pixel.store.get('syncClient').host, good, 'a failed search keeps the address');
+  });
   await run('a second phone gets the first phone\'s changes through the PC', async () => {
     const { code } = pc.sync.startPairing();
     assert.strictEqual((await pair(moto, code)).success, true);

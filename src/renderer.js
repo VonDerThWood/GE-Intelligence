@@ -2773,10 +2773,28 @@ function SyncHub({toast}) {
   const [devices, setDevices] = useState([]);
   const [conflicts, setConflicts] = useState([]);
   const [pair, setPair] = useState(null);
+  const [net, setNet] = useState(null);
   const load = async () => {
     setDevices(await window.genius.syncListDevices() || []);
     setConflicts(await window.genius.syncGetConflicts() || []);
+    setNet(await window.genius.syncNetworkStatus?.().catch(() => null));
   };
+  const setTrusted = async (name, on) => { await window.genius.syncSetTrusted(name, on); load(); };
+  // Which network we're on and whether phones can reach us here (2026-11-30).
+  const netBox = net && h('div', {style:{fontSize:12, lineHeight:1.7, marginBottom:12}},
+    net.networks.length === 0
+      ? h('div', {style:{color:T.textDim}}, 'Not on a home network right now, so phone sync is off.')
+      : net.networks.map(n => h('div', {key:n.name, style:{display:'flex', alignItems:'center', gap:10, flexWrap:'wrap'}},
+          n.trusted
+            ? h('span', null, '✅ Phones can sync on ', h('b', null, n.name))
+            : h('span', {style:{color:T.gold}}, '⚠️ Phone sync is off on ', h('b', null, n.name), ' (not a trusted network)'),
+          n.trusted
+            ? (net.trusted.includes(n.name) && h('button', {className:'ge-btn', onClick:()=>setTrusted(n.name, false)}, 'Stop trusting'))
+            : h('button', {className:'ge-btn gold', onClick:()=>setTrusted(n.name, true)}, 'Trust this network'))),
+    net.trusted.filter(t => !net.networks.some(n => n.name === t)).length > 0 && h('div', {style:{color:T.textDim}},
+      'Also trusted: ', net.trusted.filter(t => !net.networks.some(n => n.name === t)).map((t, i) => h('span', {key:t},
+        i ? ', ' : '', t, ' ', h('a', {href:'#', style:{color:T.textDim}, onClick:e=>{ e.preventDefault(); setTrusted(t, false); }}, '(remove)')))),
+    h('div', {style:{color:T.textDim, fontSize:11}}, 'Only trust your own home Wi-Fi. Sync is closed on every other network.'));
   useEffect(() => { load(); }, []);
   useEffect(() => {
     if (!pair) return;
@@ -2794,6 +2812,7 @@ function SyncHub({toast}) {
     setPair({...r, startedAt: Date.now()});
   };
   return h('div', null,
+    netBox,
     pair
       ? h('div', {style:{marginBottom:12}},
           h('img', {src:pair.qr, alt:'Pairing QR code', width:260, height:260, style:{display:'block', borderRadius:4, marginBottom:8}}),
@@ -2864,6 +2883,10 @@ function SyncPhone({toast}) {
     status.paired
       ? h('div', null,
           h('div', {style:{fontSize:12, color:T.textDim, marginBottom:8}}, 'Paired with your PC (', status.host, ') · last sync ', syncWhen(status.lastSyncAt)),
+          // Automatic syncs fail quietly, so say so here (2026-11-30).
+          status.lastError && status.lastTryAt > (status.lastSyncAt || 0) && h('div', {style:{fontSize:12, color:T.gold, marginBottom:8, lineHeight:1.5}},
+            '⚠️ The last automatic sync (', syncWhen(status.lastTryAt), ') failed: ', syncErrorText(status.lastError),
+            status.lastError === 'unreachable' ? ' Also check the PC\'s Settings → Phone sync says phones can sync on this Wi-Fi.' : ''),
           h('div', {style:{display:'flex', gap:8, flexWrap:'wrap'}},
             h('button', {className:'ge-btn gold', disabled:busy, onClick:()=>sync()}, busy ? 'Syncing…' : '🔄 Sync now'),
             h('button', {className:'ge-btn', onClick:()=>setTyping(!typing)}, 'Pair again'),

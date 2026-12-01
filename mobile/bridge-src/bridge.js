@@ -347,9 +347,38 @@ const syncPost = async (url, data) => {
   const r = await CapacitorHttp.post({ url, data, headers: { 'Content-Type': 'application/json' }, connectTimeout: 8000, readTimeout: 60000 });
   return { status: r.status, data: typeof r.data === 'string' ? JSON.parse(r.data || '{}') : r.data };
 };
+// The PC's saved address stopped answering (new Wi-Fi address, or a different
+// network): look for GEnius on this phone's own subnet (2026-11-30). Only hosts
+// that answer /ping as genius-sync are tried, and only our own PC can open our
+// sealed message, so a stranger's PC can't take over. At most every 10 minutes.
+let lastHubSearch = 0;
+async function findHubCandidates(port) {
+  if (Date.now() - lastHubSearch < 10 * 60 * 1000) return [];
+  lastHubSearch = Date.now();
+  const mine = ((await GeniusMonitor.getLocalAddresses().catch(() => null))?.addresses) || [];
+  const found = [];
+  for (const ip of mine) {
+    const base = ip.split('.').slice(0, 3).join('.');
+    const hosts = [];
+    for (let i = 1; i < 255; i++) if (`${base}.${i}` !== ip) hosts.push(`${base}.${i}`);
+    for (let i = 0; i < hosts.length; i += 32) {
+      await Promise.all(hosts.slice(i, i + 32).map(h =>
+        CapacitorHttp.post({ url: `http://${h}:${port}/ping`, data: {}, headers: { 'Content-Type': 'application/json' }, connectTimeout: 1200, readTimeout: 1500 })
+          .then(r => { const d = typeof r.data === 'string' ? JSON.parse(r.data || '{}') : r.data; if (r.status === 200 && d?.app === 'genius-sync') found.push(h); })
+          .catch(() => {})));
+    }
+  }
+  return found;
+}
 async function runSync(opts) {
   const a = await ensureApi();
-  const r = await a.sync.syncNow(syncPost, opts);
+  let r = await a.sync.syncNow(syncPost, opts);
+  if (r.error === 'unreachable') {
+    const st = a.sync.clientStatus();
+    const candidates = st.paired ? await findHubCandidates(st.port || 48917) : [];
+    if (candidates.length) r = await a.sync.findHub(syncPost, candidates, opts);
+  }
+  a.sync.noteResult(r);
   if (r.changed) {
     emit('fetch-complete', { mode: 'sync', timestamp: Date.now() });
     // Hand the synced positions/alerts/watchlist to the background runner now
@@ -705,7 +734,10 @@ function startLiveMonitoring() {
 // last successful fetch is older than the interval.
 let lastFetchOkAt = 0;
 App.addListener('appStateChange', ({ isActive }) => {
-  if (!isActive || !store) return;
+  if (!store) return;
+  // Leaving the app: send this phone's changes to the PC now (2026-11-30), so
+  // the PC has them before the page freezes in the background.
+  if (!isActive) { runSync().catch(() => {}); return; }
   // Live monitoring is switched on but Android stopped the service (battery
   // saver, a memory squeeze): start it again (state-machine audit, 2026-11-09).
   // It used to come back only on the next app launch.

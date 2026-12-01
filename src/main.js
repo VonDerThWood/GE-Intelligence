@@ -831,6 +831,24 @@ ipcMain.handle('sync-start-pairing', async () => {
   const qr = await require('qrcode').toDataURL('genius-sync:' + addresses[0] + ':' + SYNC_PORT + ':' + code, { margin: 2, width: 260 });
   return { code, expires, host: addresses[0], otherHosts: addresses.slice(1), port: SYNC_PORT, qr };
 });
+// Settings shows which network we're on and whether sync listens there
+// (2026-11-30: the home Wi-Fi wasn't trusted, so sync silently stopped at home).
+ipcMain.handle('sync-network-status', async () => {
+  const nets = await refreshSyncListeners();
+  const isHome = n => n.ips.some(ip => /^(192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(ip));
+  return {
+    networks: nets.filter(isHome).map(n => ({ name: n.name, category: n.category, trusted: isTrusted(n) })),
+    trusted: trustedNetworks(),
+    listening: [...syncServers.keys()],
+  };
+});
+ipcMain.handle('sync-set-trusted', async (_, name, on) => {
+  const list = trustedNetworks().filter(n => n !== name);
+  if (on) list.push(String(name));
+  store.set('syncTrustedNetworks', list);
+  await refreshSyncListeners();
+  return trustedNetworks();
+});
 ipcMain.handle('sync-cancel-pairing', () => api.sync.cancelPairing());
 ipcMain.handle('sync-list-devices', () => api.sync.listDevices());
 ipcMain.handle('sync-unpair-device', (_, id) => api.sync.unpairDevice(id));

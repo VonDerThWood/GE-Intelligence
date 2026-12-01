@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('genius', {
   syncRole: 'hub',
   syncStartPairing: () => ipcRenderer.invoke('sync-start-pairing'),
   syncCancelPairing: () => ipcRenderer.invoke('sync-cancel-pairing'),
+  syncNetworkStatus: () => ipcRenderer.invoke('sync-network-status'),
+  syncSetTrusted: (name, on) => ipcRenderer.invoke('sync-set-trusted', name, on),
   syncListDevices: () => ipcRenderer.invoke('sync-list-devices'),
   syncUnpairDevice: (id) => ipcRenderer.invoke('sync-unpair-device', id),
   syncGetConflicts: () => ipcRenderer.invoke('sync-get-conflicts'),

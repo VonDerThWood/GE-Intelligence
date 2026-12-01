@@ -38,6 +38,29 @@ public class GeniusMonitorPlugin extends Plugin {
         call.resolve(status());
     }
 
+    /**
+     * This phone's IPv4 addresses on Wi-Fi/Ethernet (2026-11-30), so phone sync
+     * can look for the PC on the same network when its saved address stops
+     * answering. No permissions needed: these are the phone's own addresses.
+     */
+    @PluginMethod
+    public void getLocalAddresses(PluginCall call) {
+        com.getcapacitor.JSArray out = new com.getcapacitor.JSArray();
+        try {
+            for (java.net.NetworkInterface ni : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                String n = ni.getName();
+                if (!(n.startsWith("wlan") || n.startsWith("eth"))) continue; // skip mobile data / VPN
+                for (java.net.InetAddress a : java.util.Collections.list(ni.getInetAddresses())) {
+                    if (a instanceof java.net.Inet4Address && a.isSiteLocalAddress()) out.put(a.getHostAddress());
+                }
+            }
+        } catch (Exception ignored) { }
+        JSObject r = new JSObject();
+        r.put("addresses", out);
+        call.resolve(r);
+    }
+
     private JSObject status() {
         JSObject r = new JSObject();
         r.put("running", MonitorService.running);
