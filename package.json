@@ -16,7 +16,7 @@
     "test-mode": "electron . --test-mode --remote-debugging-port=9333"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.4.1",
+    "@capacitor/cli": "^8.6.3",
     "electron": "^44.5.1",
     "electron-builder": "^26.15.3",
     "esbuild": "^0.28.1",
@@ -75,10 +75,10 @@
   },
   "dependencies": {
     "@capacitor-mlkit/barcode-scanning": "^8.2.2",
-    "@capacitor/android": "^8.4.1",
+    "@capacitor/android": "^8.6.3",
     "@capacitor/app": "^8.1.0",
     "@capacitor/background-runner": "^3.0.0",
-    "@capacitor/core": "^8.4.1",
+    "@capacitor/core": "^8.6.3",
     "@capacitor/filesystem": "^8.1.2",
     "@capacitor/local-notifications": "^8.2.0",
     "@capacitor/preferences": "^8.0.1",
