@@ -508,12 +508,15 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
       try {
         const json = await res.json();
         const raw = json[String(itemId)] || null;
-        if (raw && raw.length) {
-          const points = raw.map(p => ({
-            timestamp: p.timestamp,
-            price: p.price,
-            volume: p.volume || 0,
-          })).filter(p => p.price);
+        const points = (raw || []).map(p => ({
+          timestamp: p.timestamp,
+          price: p.price,
+          volume: p.volume || 0,
+        })).filter(p => p.price);
+        // An empty answer (brand-new items) is NOT a success (2026-12-03): returning true for it
+        // kept those items off the "try again tomorrow" list, so every 15-minute fetch re-queued
+        // them and the "Price history complete" box popped up again each time.
+        if (points.length) {
           historyData[String(itemId)] = points;
           dirtyHistoryIds.add(String(itemId));
           historyVersion++;
@@ -531,7 +534,7 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
           // always, just on-demand instead of speculatively for every
           // item up front.
         }
-        return !!raw;
+        return points.length > 0;
       } catch (e) {
         console.warn(`[history] Parse error for item ${itemId}:`, e.message);
         return false;
