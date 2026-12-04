@@ -66,6 +66,7 @@ Inbox, **Upcoming Changes** (items you hold or watch that an announced update ma
 - **Page guides:** a short "how this page works" card the first time you open each page; the **?** button brings it back.
 - **Background problems** in Settings lists anything that failed quietly in the background (a download, a sync), so nothing breaks unnoticed.
 - Price history is stored compressed (about 80MB instead of 1.6GB).
+- **Report a problem (phone):** shake the phone to send a bug report to the developer by email, with an optional screenshot. You see the email before it goes.
 
 ---
 
