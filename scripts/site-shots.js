@@ -78,11 +78,18 @@ function fakeData(items) {
     'watchlist': `window.__geniusTest.goto('watchlist')`,
     'portfolio': `window.__geniusTest.goto('portfolio')`,
     'alch': `window.__geniusTest.goto('alch')`,
+    // 2026-12-07: GEnius's own guide-price Top 100 (Jagex removed its pages).
+    'top-movers': `window.__geniusTest.goto('top_movers')`,
+    // Upcoming updates page (Alerts > Upcoming), with the Dismiss all buttons.
+    'notif-upcoming': `window.__geniusTest.goto('alerts').then(() => new Promise(r => setTimeout(r, 1200))).then(() => { const b = [...document.querySelectorAll('button')].find(x => /^Upcoming/.test(x.textContent.trim())); b && b.click(); return new Promise(r => setTimeout(r, 2500)); })`,
     // Phone shots: 412x915 at 2x (824x1830, the size on the site). IS_PHONE is
     // set once at load, so these run after a reload at phone size (below).
     'phone-dashboard': `window.__geniusTest.goto('dashboard')`,
     'phone-portfolio': `window.__geniusTest.goto('portfolio')`,
     'phone-market': `window.__geniusTest.goto('watchlist')`,
+    // 2026-12-08: item panel and Flips on the phone (site's "See it on mobile").
+    'phone-item': `(window.__geniusTest.goto('market'), new Promise(r => setTimeout(r, 1500)).then(() => window.__geniusTest.openItem('Dragon dart tip')))`,
+    'phone-flips': `window.__geniusTest.goto('flips')`,
   };
   const DESK = { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false };
   const PHONE = { width: 412, height: 915, deviceScaleFactor: 2, mobile: true };
