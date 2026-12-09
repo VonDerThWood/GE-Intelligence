@@ -345,7 +345,13 @@ async function runFetchOnce(mode) {
 
 // Phone sync (protocol in backend-js/sync.js). Native HTTP: the WebView's own
 // fetch can't reach a plain http:// address from its https page.
+// The manifest has to allow plain http:// (Android can't limit that to address
+// ranges), so the app limits it here: sync only talks to home-network addresses
+// (AQuarium security check, 2026-12-05). Payloads are AES-256-GCM sealed anyway.
+const isLocalHost = h => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(h) || h === 'localhost';
 const syncPost = async (url, data) => {
+  const host = (/^http:\/\/([^:/]+)/.exec(url) || [])[1] || '';
+  if (!isLocalHost(host)) throw new Error('Sync only connects to computers on your home network.');
   const r = await CapacitorHttp.post({ url, data, headers: { 'Content-Type': 'application/json' }, connectTimeout: 8000, readTimeout: 60000 });
   return { status: r.status, data: typeof r.data === 'string' ? JSON.parse(r.data || '{}') : r.data };
 };

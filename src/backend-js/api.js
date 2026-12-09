@@ -2180,8 +2180,10 @@ async function createGeniusApi({ dataDir, store, platform = 'desktop', historyDi
     return findRisks({ updates: require('./data/upcoming_updates.json').updates, posts: await loadUpdateRiskPosts(), holdings, watched,
       catalogue: (latest.items || []).filter(it => !it.untradeable).map(it => it.name), dismissed: store.get('updateRiskDismissed', []) });
   }
+  // key may be a list (Dismiss all, 2026-12-07): one save for the whole section.
   async function dismissUpdateRisk(key) {
-    store.set('updateRiskDismissed', [...new Set([...store.get('updateRiskDismissed', []), key])]);
+    const keys = Array.isArray(key) ? key : [key];
+    store.set('updateRiskDismissed', [...new Set([...store.get('updateRiskDismissed', []), ...keys])]);
   }
   function getUpdateRiskSettings() {
     return { enabled: true, includeWatched: true, ...store.get('updateRiskSettings', {}) };

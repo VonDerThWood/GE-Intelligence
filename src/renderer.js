@@ -5510,7 +5510,10 @@ function TopMoversTab({items, officialTop100, onSelect, watchlist, onToggleWatch
     description && h('div', {style:{padding:'8px 14px', borderBottom:`1px solid ${T.border}`, fontSize:12, color:T.textDim, fontStyle:'italic', lineHeight:1.5}}, description),
     h('div', {style:{padding:'14px'}},
       h('div', {style:{fontSize:11, color:T.textDim, fontStyle:'italic', marginBottom:12, lineHeight:1.4}},
-        'GE Market is Jagex\'s own official Top 100, sourced straight from their site. Live Trade is GEnius\'s own version using real instant buy/sell instead of their slower official price — expect the two lists to differ.'
+        // Jagex removed its Top 100 pages in the Dec 2026 site relaunch (2026-12-07).
+        officialTop100?.source === 'jagex'
+          ? 'GE Market is Jagex\'s own official Top 100, sourced straight from their site. Live Trade is GEnius\'s own version using real instant buy/sell instead of their slower official price — expect the two lists to differ.'
+          : 'GE Market: the biggest moves in the official GE guide price, built by GEnius from its price history (Jagex removed its own Top 100 pages from the RuneScape site in December 2026). Live Trade uses real instant buy/sell instead of the slower guide price — expect the two lists to differ.'
       ),
       h('div', {style:{display:'flex', gap:10, marginBottom:12, flexWrap:'wrap', alignItems:'center', justifyContent:'space-between'}},
         h('div', {className:'row', style:{gap:6, flexWrap:'wrap'}},
@@ -7442,6 +7445,20 @@ function MarketTab({items: allItems, selected, onSelect, description}) {
 
 const APP_NEWS = [
   {
+    version: 'v3.2.0',
+    items: [
+      "Jagex took the Top 100 away, so GEnius builds its own. Plus a much faster GE reader, phone sync that finds your PC by itself, and security fixes.",
+      "Top Movers: Jagex removed its GE Top 100 rises/falls pages, so GEnius now builds its own from price history (7, 30, 90 and 180 days, once a day). The Market tab says where the list comes from.",
+      "Live prices: rarely-traded items worth 1M+ now show their latest buy and sell trades (when both are under 6 hours old) instead of a 24-hour average that lagged behind, so the list matches the item panel.",
+      "Phone sync: the phone finds your PC by itself when its Wi-Fi address changes, and a bug that stopped syncing for days is fixed. Settings → Phone sync shows your network with Trust / Stop trusting buttons, and the PC only listens for phones on networks you trust.",
+      "GE reader (beta, Windows): about 7x faster (around 3 seconds after the first read), and it only confirms an offer once it has read the quantity on screen. To try it: click the version number in Settings 7 times to turn on developer mode, open an offer in the GE, then press Shift+PrtSc.",
+      "Android testers: shake your phone to report a problem, with an optional screenshot.",
+      "Upcoming updates: Dismiss all button on each section. Almanac: Post-Event rise calls need 10+ DXPs of history to count as Confirmed.",
+      "Fixes: Archaeology material values were about 5x too high; the 'Price history complete' box no longer pops up after every fetch; old phone digests no longer arrive in a pile after an update.",
+      "Security: Capacitor 8.6.3 on Android (fixes a critical hole), a phone crash in the background checker, and Electron 44.12.1 on Windows.",
+    ]
+  },
+  {
     version: 'v3.1.0',
     items: [
       "Tester feedback, put to work: moving averages on the chart, an Almanac that tells you what to offer and until when, and price history that keeps itself up to date again.",
@@ -9320,7 +9337,11 @@ function DXPIntelTab({items, onSelect, userShorthands, toast}) {
     return { picks, honorableMentions };
   };
 
-  const confident = r => r.ratio >= ALMANAC_CONFIDENCE_THRESHOLD;
+  // Post-Event "rise" calls need 10+ DXPs to count as Confirmed (2026-12-08 grade:
+  // at 6-8 DXPs they were right 5 of 10 and lost money at instant prices 9 of 10;
+  // drop calls with 10+ DXPs were right 18 of 21). Thinner ones show as Speculative.
+  const confident = r => r.ratio >= ALMANAC_CONFIDENCE_THRESHOLD
+    && !(activePhase === 'post_event' && r.dominant === 'rise' && (r.total || 0) < 10);
   const rowTierLabel = r => confident(r) && !r.negligible ? 'Confirmed' : confident(r) && r.negligible ? 'Negligible' : 'Speculative';
   const isSearching = search.trim().length > 0;
 
@@ -17159,8 +17180,13 @@ function UpdateRisksTab({items, onSelect, description}) {
       h('div', {style:{fontSize:11, color:T.textDim, marginTop:2}}, r.updateTitle, r.when ? ' · '+r.when : '',
         r.url && h('span', {style:{color:T.gold, cursor:'pointer', marginLeft:8}, onClick:()=>window.genius?.openExternal(r.url)}, 'Read post →')));
   };
+  // Dismiss all (2026-12-07): clears the section as shown (respects the update picker).
   const section = (title, list) => list.length > 0 && h('div', {style:{marginBottom:22}},
-    h('div', {className:'ge-section-head'}, title+' ('+list.length+')'), list.map(row));
+    h('div', {className:'ge-section-head', style:{display:'flex', alignItems:'center', gap:10}},
+      h('span', {style:{flex:1}}, title+' ('+list.length+')'),
+      list.length > 1 && h('button', {className:'ge-btn', style:{padding:'2px 8px', fontSize:11, letterSpacing:0},
+        onClick:async()=>{ if (!confirm('Dismiss all '+list.length+' in "'+title+'"?')) return; await window.genius.dismissUpdateRisk(list.map(r => r.key)); load(true); }}, 'Dismiss all')),
+    list.map(row));
   const held = shown.filter(r => r.group === 'held');
   const exposed = held.reduce((sum, r) => sum + (r.value || 0), 0);
   return h('div', null,

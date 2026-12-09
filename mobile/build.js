@@ -126,7 +126,7 @@ async function main() {
   <script src="renderer.js" defer></script>
   <!-- Testers: shake the phone to report a bug (AQuarium tester reports). -->
   <script src="vendor/aquarium-report.js"></script>
-  <script>AquariumReport.install({ app: 'GEnius', package: 'com.vonderthwood.genius', version: '${require('../package.json').version}', email: 'letterslive@gmail.com' });</script>
+  <script>AquariumReport.install({ app: 'GEnius', package: 'com.vonderthwood.genius', version: '${require('../package.json').version}', email: 'vonderthwood@gmail.com' });</script>
 </body>
 </html>
 `;

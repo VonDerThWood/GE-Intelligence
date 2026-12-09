@@ -46,7 +46,7 @@ Ten skills, all at live prices, alphabetical: **Archaeology** (collections, arte
 - **Game Updates** and **Launches**: how past updates moved prices, and every new item from launch to today.
 
 ### Notifications
-Inbox, **Upcoming Changes** (items you hold or watch that an announced update may affect), **Almanac** flags, and **My Alerts**: price, percent move, signal, "stops falling" and date reminders. Desktop and push notifications, optional Discord webhook. Items Jagex removes from the GE are labelled **Removed from GE** instead of showing frozen prices.
+Inbox, **Upcoming Changes** (items you hold or watch that an announced update may affect, with a Dismiss all button per section), **Almanac** flags, and **My Alerts**: price, percent move, signal, "stops falling" and date reminders. Desktop and push notifications, optional Discord webhook. Items Jagex removes from the GE are labelled **Removed from GE** instead of showing frozen prices.
 
 ### Portfolio and Watchlist
 - Positions with live P&L after tax, risk badges, break-even, "since bought" ranges, sortable columns, a **Buy Planner** for buying across several 4-hour limits and accounts, conversions (e.g. logs → planks) and **net worth over time**. Export to spreadsheets.
@@ -55,7 +55,7 @@ Inbox, **Upcoming Changes** (items you hold or watch that an announced update ma
 - **GE offer reader** (desktop, in developer mode): press Shift+PrtSc with a GE offer open and GEnius reads it off your screen (item, quantity, price, how much has filled) and offers to add it to your Portfolio or Buy Planner, without double-counting fills it already logged. It runs on your PC only; the screenshot is never saved or sent. Takes a few seconds.
 
 ### Market research
-- Market and category tabs with signals (SURGE, DUMP, ACCUMULATION, WIDE_SPREAD, ALCH, OVERPRICED and more), Opportunities with a score and a track record, Top Movers (GEnius's own and Jagex's official Top 100), and Compare.
+- Market and category tabs with signals (SURGE, DUMP, ACCUMULATION, WIDE_SPREAD, ALCH, OVERPRICED and more), Opportunities with a score and a track record, Top Movers (the biggest GE guide-price rises and falls, plus the same from live trades; GEnius builds the guide-price Top 100 itself since Jagex removed its official pages in December 2026), and Compare.
 - Price charts with chart analysis: support/resistance, the alch floor, where the price sits in its yearly range, and how its dips usually play out.
 - **New drop source warnings** when a new boss starts dropping something you hold.
 - Monster Lookup with drop tables and gp/kill; Alch and Invention calculators (Plank Maker, Hide Tanner, Partial Potion Producer, Alchemiser).
@@ -83,7 +83,7 @@ Inbox, **Upcoming Changes** (items you hold or watch that an announced update ma
 - **Prices and catalogue:** WeirdGloop's GE data dump and [exchange history API](https://api.weirdgloop.org/)
 - **Live buy/sell prices:** the RuneScape Wiki's real-time [prices API](https://prices.runescape.wiki/rs)
 - **Items, monsters, drop tables, recipes, yields:** the [RuneScape Wiki](https://runescape.wiki/)
-- **News and Top 100:** official RuneScape news and the GE Top 100 pages
+- **News:** official RuneScape news (the GE Top 100 pages were removed by Jagex in December 2026; GEnius now builds that list itself)
 
 ---
 

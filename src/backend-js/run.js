@@ -182,6 +182,7 @@ async function fetchLivePrices() {
 // too thin to have either.
 // Both sides come from the same window, or a spread could look upside down.
 const LIVE_MIN_HOUR_UNITS = 20, LIVE_MIN_HOUR_SHARE = 0.01, LIVE_MIN_DAY_UNITS = 3;
+const LIVE_LATEST_MIN_GP = 1000000; // thin items worth 1M+: a single trade is a real deal
 // GE prices are whole gp; averages aren't. Never rounds a real price down to 0.
 const wholeGp = gp => Math.max(1, Math.round(gp));
 function representativeLivePrices(live) {
@@ -190,6 +191,16 @@ function representativeLivePrices(live) {
     return { buy: wholeGp(live.lastHourHigh), sell: wholeGp(live.lastHourLow) };
   }
   const dayOk = (avg, units) => avg && units >= LIVE_MIN_DAY_UNITS;
+  // Thin items (2026-12-08, Anima core body of Zaros: ~100 trades a day, so never
+  // 20 in an hour; the day average sat at 9.12M/8.20M while it traded 8.64M/7.78M).
+  // An item that can't reach the hourly bar even on an average hour uses each side's
+  // latest trade when it's under 6 hours old. Liquid items keep the averages
+  // (one odd Soul rune trade was 46% off, 2026-11-03).
+  const thin = Math.max(live.dayHighUnits || 0, live.dayLowUnits || 0) < LIVE_MIN_HOUR_UNITS * 24;
+  const recent = t => t && (Date.now() / 1000 - (t > 1e12 ? t / 1000 : t)) < 6 * 3600;
+  if (thin && live.dayHigh >= LIVE_LATEST_MIN_GP && recent(live.highTime) && recent(live.lowTime) && live.high && live.low) {
+    return { buy: live.high, sell: live.low };
+  }
   if (dayOk(live.dayHigh, live.dayHighUnits) && dayOk(live.dayLow, live.dayLowUnits)) {
     return { buy: wholeGp(live.dayHigh), sell: wholeGp(live.dayLow) };
   }
@@ -1057,7 +1068,7 @@ async function main(argv = (typeof process !== 'undefined' ? process.argv.slice(
   if (args.mode === 'full' || args.mode === 'prices') {
     try {
       const { load: loadTop100 } = require('./top100.js');
-      officialTop100 = await loadTop100(false, dataDir);
+      officialTop100 = await loadTop100(false, dataDir, items);
     } catch (e) {
       console.log(`[top100] Error: ${e.message}`);
     }

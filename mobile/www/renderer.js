@@ -2773,10 +2773,28 @@ function SyncHub({toast}) {
   const [devices, setDevices] = useState([]);
   const [conflicts, setConflicts] = useState([]);
   const [pair, setPair] = useState(null);
+  const [net, setNet] = useState(null);
   const load = async () => {
     setDevices(await window.genius.syncListDevices() || []);
     setConflicts(await window.genius.syncGetConflicts() || []);
+    setNet(await window.genius.syncNetworkStatus?.().catch(() => null));
   };
+  const setTrusted = async (name, on) => { await window.genius.syncSetTrusted(name, on); load(); };
+  // Which network we're on and whether phones can reach us here (2026-11-30).
+  const netBox = net && h('div', {style:{fontSize:12, lineHeight:1.7, marginBottom:12}},
+    net.networks.length === 0
+      ? h('div', {style:{color:T.textDim}}, 'Not on a home network right now, so phone sync is off.')
+      : net.networks.map(n => h('div', {key:n.name, style:{display:'flex', alignItems:'center', gap:10, flexWrap:'wrap'}},
+          n.trusted
+            ? h('span', null, '✅ Phones can sync on ', h('b', null, n.name))
+            : h('span', {style:{color:T.gold}}, '⚠️ Phone sync is off on ', h('b', null, n.name), ' (not a trusted network)'),
+          n.trusted
+            ? (net.trusted.includes(n.name) && h('button', {className:'ge-btn', onClick:()=>setTrusted(n.name, false)}, 'Stop trusting'))
+            : h('button', {className:'ge-btn gold', onClick:()=>setTrusted(n.name, true)}, 'Trust this network'))),
+    net.trusted.filter(t => !net.networks.some(n => n.name === t)).length > 0 && h('div', {style:{color:T.textDim}},
+      'Also trusted: ', net.trusted.filter(t => !net.networks.some(n => n.name === t)).map((t, i) => h('span', {key:t},
+        i ? ', ' : '', t, ' ', h('a', {href:'#', style:{color:T.textDim}, onClick:e=>{ e.preventDefault(); setTrusted(t, false); }}, '(remove)')))),
+    h('div', {style:{color:T.textDim, fontSize:11}}, 'Only trust your own home Wi-Fi. Sync is closed on every other network.'));
   useEffect(() => { load(); }, []);
   useEffect(() => {
     if (!pair) return;
@@ -2794,6 +2812,7 @@ function SyncHub({toast}) {
     setPair({...r, startedAt: Date.now()});
   };
   return h('div', null,
+    netBox,
     pair
       ? h('div', {style:{marginBottom:12}},
           h('img', {src:pair.qr, alt:'Pairing QR code', width:260, height:260, style:{display:'block', borderRadius:4, marginBottom:8}}),
@@ -2864,6 +2883,10 @@ function SyncPhone({toast}) {
     status.paired
       ? h('div', null,
           h('div', {style:{fontSize:12, color:T.textDim, marginBottom:8}}, 'Paired with your PC (', status.host, ') · last sync ', syncWhen(status.lastSyncAt)),
+          // Automatic syncs fail quietly, so say so here (2026-11-30).
+          status.lastError && status.lastTryAt > (status.lastSyncAt || 0) && h('div', {style:{fontSize:12, color:T.gold, marginBottom:8, lineHeight:1.5}},
+            '⚠️ The last automatic sync (', syncWhen(status.lastTryAt), ') failed: ', syncErrorText(status.lastError),
+            status.lastError === 'unreachable' ? ' Also check the PC\'s Settings → Phone sync says phones can sync on this Wi-Fi.' : ''),
           h('div', {style:{display:'flex', gap:8, flexWrap:'wrap'}},
             h('button', {className:'ge-btn gold', disabled:busy, onClick:()=>sync()}, busy ? 'Syncing…' : '🔄 Sync now'),
             h('button', {className:'ge-btn', onClick:()=>setTyping(!typing)}, 'Pair again'),
@@ -5487,7 +5510,10 @@ function TopMoversTab({items, officialTop100, onSelect, watchlist, onToggleWatch
     description && h('div', {style:{padding:'8px 14px', borderBottom:`1px solid ${T.border}`, fontSize:12, color:T.textDim, fontStyle:'italic', lineHeight:1.5}}, description),
     h('div', {style:{padding:'14px'}},
       h('div', {style:{fontSize:11, color:T.textDim, fontStyle:'italic', marginBottom:12, lineHeight:1.4}},
-        'GE Market is Jagex\'s own official Top 100, sourced straight from their site. Live Trade is GEnius\'s own version using real instant buy/sell instead of their slower official price — expect the two lists to differ.'
+        // Jagex removed its Top 100 pages in the Dec 2026 site relaunch (2026-12-07).
+        officialTop100?.source === 'jagex'
+          ? 'GE Market is Jagex\'s own official Top 100, sourced straight from their site. Live Trade is GEnius\'s own version using real instant buy/sell instead of their slower official price — expect the two lists to differ.'
+          : 'GE Market: the biggest moves in the official GE guide price, built by GEnius from its price history (Jagex removed its own Top 100 pages from the RuneScape site in December 2026). Live Trade uses real instant buy/sell instead of the slower guide price — expect the two lists to differ.'
       ),
       h('div', {style:{display:'flex', gap:10, marginBottom:12, flexWrap:'wrap', alignItems:'center', justifyContent:'space-between'}},
         h('div', {className:'row', style:{gap:6, flexWrap:'wrap'}},
@@ -7419,6 +7445,20 @@ function MarketTab({items: allItems, selected, onSelect, description}) {
 
 const APP_NEWS = [
   {
+    version: 'v3.2.0',
+    items: [
+      "Jagex took the Top 100 away, so GEnius builds its own. Plus a much faster GE reader, phone sync that finds your PC by itself, and security fixes.",
+      "Top Movers: Jagex removed its GE Top 100 rises/falls pages, so GEnius now builds its own from price history (7, 30, 90 and 180 days, once a day). The Market tab says where the list comes from.",
+      "Live prices: rarely-traded items worth 1M+ now show their latest buy and sell trades (when both are under 6 hours old) instead of a 24-hour average that lagged behind, so the list matches the item panel.",
+      "Phone sync: the phone finds your PC by itself when its Wi-Fi address changes, and a bug that stopped syncing for days is fixed. Settings → Phone sync shows your network with Trust / Stop trusting buttons, and the PC only listens for phones on networks you trust.",
+      "GE reader (beta, Windows): about 7x faster (around 3 seconds after the first read), and it only confirms an offer once it has read the quantity on screen. To try it: click the version number in Settings 7 times to turn on developer mode, open an offer in the GE, then press Shift+PrtSc.",
+      "Android testers: shake your phone to report a problem, with an optional screenshot.",
+      "Upcoming updates: Dismiss all button on each section. Almanac: Post-Event rise calls need 10+ DXPs of history to count as Confirmed.",
+      "Fixes: Archaeology material values were about 5x too high; the 'Price history complete' box no longer pops up after every fetch; old phone digests no longer arrive in a pile after an update.",
+      "Security: Capacitor 8.6.3 on Android (fixes a critical hole), a phone crash in the background checker, and Electron 44.12.1 on Windows.",
+    ]
+  },
+  {
     version: 'v3.1.0',
     items: [
       "Tester feedback, put to work: moving averages on the chart, an Almanac that tells you what to offer and until when, and price history that keeps itself up to date again.",
@@ -9297,7 +9337,11 @@ function DXPIntelTab({items, onSelect, userShorthands, toast}) {
     return { picks, honorableMentions };
   };
 
-  const confident = r => r.ratio >= ALMANAC_CONFIDENCE_THRESHOLD;
+  // Post-Event "rise" calls need 10+ DXPs to count as Confirmed (2026-12-08 grade:
+  // at 6-8 DXPs they were right 5 of 10 and lost money at instant prices 9 of 10;
+  // drop calls with 10+ DXPs were right 18 of 21). Thinner ones show as Speculative.
+  const confident = r => r.ratio >= ALMANAC_CONFIDENCE_THRESHOLD
+    && !(activePhase === 'post_event' && r.dominant === 'rise' && (r.total || 0) < 10);
   const rowTierLabel = r => confident(r) && !r.negligible ? 'Confirmed' : confident(r) && r.negligible ? 'Negligible' : 'Speculative';
   const isSearching = search.trim().length > 0;
 
@@ -16063,19 +16107,22 @@ function ArchaeologyCalc({items}) {
         collProfit: cost == null ? null : value(a.c * 2) - cost, profit: cost == null ? null : value(bin) - cost };
     }).filter(a => a.cost != null);
     // Materials disassembled on their own (2026-11-10): each gives ancient
-    // components (most: always one, 80% historic / 20% classic), valued the same
-    // way as above, through crates with their padded parts and protective
-    // components already taken off.
+    // components at the wiki's listed chances (most: 16% historic + 4% classic =
+    // a 20% chance of one), valued the same way as above, through crates with
+    // their padded parts and protective components already taken off.
+    // 2026-11-29: the wiki's "always gives a special material" flag means the
+    // chance ignores junk, NOT one every time. We used to scale the chances up to
+    // 100%, which showed ~5x the real value: 5,000 disassembled gave 1,000
+    // components (809 historic, 191 classic), exactly the listed 20%.
     const byLower = {};
     for (const it of items) byLower[it.name.toLowerCase()] = it;
     const divine = buyOf('Divine charge');
     const autoDaCharge = divine == null ? null : divine / 3000 * 230 / 60;
     const materials = Object.entries(ARCHAEOLOGY_DATA.materials || {}).map(([name, m]) => {
-      const total = m.c.reduce((s, x) => s + x[2], 0);
       let value = 0;
       for (const [kind, n, chance] of m.c) {
         if (comp[kind] == null) { value = null; break; }
-        value += (m.always && total ? chance / total : chance) * n * comp[kind];
+        value += chance * n * comp[kind];
       }
       const sell = sellOf(name), buy = buyOf(name);
       const net = sell == null ? null : applyTax(sell);
@@ -16087,10 +16134,10 @@ function ArchaeologyCalc({items}) {
         // charge for 60 items an hour = 3.83 charge per item; 1 divine charge = 3,000.
         machineProfit: profit == null || autoDaCharge == null ? null : profit - autoDaCharge,
         volume: byLower[name.toLowerCase()]?.volume ?? null,
-        parts: m.c.map(([k, n, ch]) => `${Math.round((m.always && total ? ch / total : ch) * 100)}% ${k}`).join(', '),
+        parts: m.c.map(([k, n, ch]) => `${Math.round(ch * 100)}% ${k}`).join(', '),
         // Everything it disassembles into, for the chevron (2026-11-10).
         special: m.c.map(([k, n, ch]) => ({ name: k[0].toUpperCase() + k.slice(1) + ' components', qty: n,
-          chance: m.always && total ? ch / total : ch, each: comp[k] })),
+          chance: ch, each: comp[k] })),
         normal: m.n ? m.n.parts.map(([pn, ch]) => ({ name: pn, chance: ch, each: buyOf(pn) })) : [],
         junk: m.n?.junk ?? null, count: m.n?.count ?? null };
     }).filter(r => r.value != null);
@@ -17133,8 +17180,13 @@ function UpdateRisksTab({items, onSelect, description}) {
       h('div', {style:{fontSize:11, color:T.textDim, marginTop:2}}, r.updateTitle, r.when ? ' · '+r.when : '',
         r.url && h('span', {style:{color:T.gold, cursor:'pointer', marginLeft:8}, onClick:()=>window.genius?.openExternal(r.url)}, 'Read post →')));
   };
+  // Dismiss all (2026-12-07): clears the section as shown (respects the update picker).
   const section = (title, list) => list.length > 0 && h('div', {style:{marginBottom:22}},
-    h('div', {className:'ge-section-head'}, title+' ('+list.length+')'), list.map(row));
+    h('div', {className:'ge-section-head', style:{display:'flex', alignItems:'center', gap:10}},
+      h('span', {style:{flex:1}}, title+' ('+list.length+')'),
+      list.length > 1 && h('button', {className:'ge-btn', style:{padding:'2px 8px', fontSize:11, letterSpacing:0},
+        onClick:async()=>{ if (!confirm('Dismiss all '+list.length+' in "'+title+'"?')) return; await window.genius.dismissUpdateRisk(list.map(r => r.key)); load(true); }}, 'Dismiss all')),
+    list.map(row));
   const held = shown.filter(r => r.group === 'held');
   const exposed = held.reduce((sum, r) => sum + (r.value || 0), 0);
   return h('div', null,
@@ -17507,7 +17559,7 @@ function GeReaderModal({offer, items, toast, onClose, onSaved}) {
               const prevS = offers.length ? (chosenOffer?.spent || 0) : (goal.spent || 0);
               const addB = filled - prevB, addS = coins - prevS;
               return h('div', {style:{fontSize:12, color:T.text, marginBottom:10}}, 'Updates '+goal.item_name+' from '+prevB.toLocaleString()+' to '+filled.toLocaleString()+' bought',
-                addB > 0 ? h('span', {style:{color:T.green, fontWeight:600}}, ' (+'+addB.toLocaleString()+(addS > 0 ? ' for '+fmt.gp(addS)+'gp, '+fmt.gp(Math.round(addS / addB))+' each' : '')+')') : null, '.');
+                addB > 0 ? h('span', {style:{color:T.green, fontWeight:600}}, ' (+'+addB.toLocaleString()+(addS > 0 ? ' for '+fmt.gp(addS)+'gp, '+Math.round(addS / addB).toLocaleString()+' each' : '')+')') : null, '.'); // each: full number, not "1.5K" (2026-11-30)
             })(),
             updateLowers && h('div', {style:{fontSize:12, color:'#f0a030', marginBottom:8}}, 'Updating would LOWER the bought count, so this is probably a different offer (another account or a new bid). Add it as another offer instead.'),
             h('div', {style:{display:'flex', gap:6, flexWrap:'wrap'}},

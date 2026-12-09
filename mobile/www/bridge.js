@@ -538,13 +538,13 @@
           const addListener = createPluginMethodWrapper("addListener");
           const removeListener = createPluginMethodWrapper("removeListener");
           const addListenerNative = (eventName, callback) => {
-            const call = addListener({ eventName }, callback);
+            const call = addListener({ eventName }, callback).then((callbackId) => callbackId);
             const remove = async () => {
               const callbackId = await call;
-              removeListener({
+              await removeListener({
                 eventName,
                 callbackId
-              }, callback);
+              });
             };
             const p = new Promise((resolve) => call.then(() => resolve({ remove })));
             p.remove = async () => {
@@ -667,7 +667,9 @@
             return;
           }
           const index = listeners2.indexOf(listenerFunc);
-          this.listeners[eventName].splice(index, 1);
+          if (index !== -1) {
+            this.listeners[eventName].splice(index, 1);
+          }
           if (!this.listeners[eventName].length) {
             this.removeWindowListener(this.windowListeners[eventName]);
           }
@@ -2040,8 +2042,15 @@
         }
         return { imported, complete, builtAt, error };
       }
+      async function deleteFile(filePath) {
+        try {
+          await Filesystem2.deleteFile({ path: relativize(filePath), directory: ROOT });
+        } catch {
+        }
+      }
       module.exports = {
         atomicWrite,
+        deleteFile,
         readJSON,
         writeJSON,
         ensureDir,
@@ -23363,6 +23372,7 @@
           return true;
         }
         let pairing = null;
+        const seenNonces = /* @__PURE__ */ new Map();
         let queue = Promise.resolve();
         const inOrder = (fn) => {
           const run = queue.then(fn, fn);
@@ -23428,6 +23438,7 @@
           return { rev, state: merged, conflicts: conflicts.length, changedHub: lastRev != null && JSON.stringify(hubState) !== JSON.stringify(merged) };
         }
         async function handleRequest(route, body, onHubChanged) {
+          route = String(route).split("?")[0];
           if (route === "/ping") return { status: 200, body: { app: "genius-sync", v: 1 } };
           if (route === "/pair") return inOrder(() => handlePair(body || {}));
           if (route !== "/sync") return { status: 404, body: { error: "not_found" } };
@@ -23441,6 +23452,13 @@
             return { status: 403, body: { error: "not_paired" } };
           }
           if (!fresh(msg.ts)) return { status: 403, body: { error: "clock" } };
+          if (msg.n != null) {
+            const now = Date.now();
+            for (const [n, at] of seenNonces) if (now - at > 2 * CLOCK_SKEW_MS) seenNonces.delete(n);
+            const k = `${body.d}:${msg.n}`;
+            if (seenNonces.has(k)) return { status: 403, body: { error: "replay" } };
+            seenNonces.set(k, now);
+          }
           const out = await inOrder(async () => {
             try {
               return await hubSync(body.d, msg.lastRev ?? null, msg.state);
@@ -23480,7 +23498,10 @@
           const lastRev = startOver ? null : c.lastRev;
           let r;
           try {
-            r = await post(`http://${c.host}:${c.port}/sync`, { d: c.deviceId, c: await seal(key, { ts: Date.now(), lastRev, state: mine }) });
+            r = await post(
+              `http://${c.host}:${c.port}/sync?d=${encodeURIComponent(c.deviceId)}`,
+              { d: c.deviceId, c: await seal(key, { ts: Date.now(), n: newId(), lastRev, state: mine }) }
+            );
           } catch {
             return { error: "unreachable" };
           }
@@ -23504,9 +23525,30 @@
         }
         const clientStatus = () => {
           const c = clientInfo();
-          return c ? { paired: true, host: c.host, port: c.port, lastSyncAt: c.lastSyncAt } : { paired: false };
+          return c ? { paired: true, host: c.host, port: c.port, lastSyncAt: c.lastSyncAt, lastError: c.lastError || null, lastTryAt: c.lastTryAt || null } : { paired: false };
         };
         const unpairClient = () => store2.set("syncClient", null);
+        async function findHub(post, candidates, opts) {
+          const c = clientInfo();
+          if (!c) return { error: "not_paired" };
+          let other = null;
+          for (const host of candidates) {
+            if (host === c.host) continue;
+            store2.set("syncClient", { ...clientInfo(), host });
+            const r = await syncNow(post, opts);
+            if (r.success) return { ...r, movedTo: host };
+            if (r.error && r.error !== "unreachable" && r.error !== "not_paired") {
+              other = { ...r, movedTo: host };
+              break;
+            }
+            store2.set("syncClient", { ...clientInfo(), host: c.host });
+          }
+          return other || { error: "unreachable" };
+        }
+        const noteResult = (r) => {
+          const c = clientInfo();
+          if (c) store2.set("syncClient", { ...c, lastError: r?.error || null, lastTryAt: Date.now() });
+        };
         return {
           // hub
           startPairing,
@@ -23521,6 +23563,8 @@
           syncNow,
           clientStatus,
           unpairClient,
+          findHub,
+          noteResult,
           // shared with cloud-sync.js: the same safe read and backup-then-save
           state: { readState, applyIfChanged }
         };
@@ -25906,17 +25950,17 @@
             try {
               const json = await res.json();
               const raw = json[String(itemId)] || null;
-              if (raw && raw.length) {
-                const points = raw.map((p) => ({
-                  timestamp: p.timestamp,
-                  price: p.price,
-                  volume: p.volume || 0
-                })).filter((p) => p.price);
+              const points = (raw || []).map((p) => ({
+                timestamp: p.timestamp,
+                price: p.price,
+                volume: p.volume || 0
+              })).filter((p) => p.price);
+              if (points.length) {
                 historyData[String(itemId)] = points;
                 dirtyHistoryIds.add(String(itemId));
                 historyVersion++;
               }
-              return !!raw;
+              return points.length > 0;
             } catch (e) {
               console.warn(`[history] Parse error for item ${itemId}:`, e.message);
               return false;
@@ -27128,7 +27172,8 @@
           });
         }
         async function dismissUpdateRisk(key) {
-          store2.set("updateRiskDismissed", [.../* @__PURE__ */ new Set([...store2.get("updateRiskDismissed", []), key])]);
+          const keys = Array.isArray(key) ? key : [key];
+          store2.set("updateRiskDismissed", [.../* @__PURE__ */ new Set([...store2.get("updateRiskDismissed", []), ...keys])]);
         }
         function getUpdateRiskSettings() {
           return { enabled: true, includeWatched: true, ...store2.get("updateRiskSettings", {}) };
@@ -31763,15 +31808,91 @@ ${data.length} indexes:
       async function _fetchList(listNum, scale) {
         const res = await fetch(_URL(listNum, scale), { headers: _HEADERS, signal: AbortSignal.timeout(15e3) });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (res.redirected && !/top100/.test(res.url || "")) throw new Error("page removed (redirects to " + res.url + ")");
         const html = await res.text();
         return _parseRows(html);
       }
-      async function load(force = false, dataDir = null) {
+      var MAX_STALE_JAGEX = 2 * 864e5;
+      var fmtN = (n) => Math.round(n).toLocaleString("en-US");
+      async function _buildOwn(items, dataDir) {
+        const cachePath = path.join(dataDir, "top100_own.json");
+        const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+        const cached = await storage2.readJSON(cachePath, null);
+        if (cached && cached.day === today && cached.byWindow) return cached.byWindow;
+        const historyDir = path.join(dataDir, "history");
+        const now = Date.now(), DAY = 864e5;
+        const wins = Object.keys(SCALES).map(Number);
+        const rows = Object.fromEntries(wins.map((w) => [w, []]));
+        let n = 0;
+        for (const it of items || []) {
+          if (!it || !it.id || it.untradeable || !(it.high > 0) || !(it.volume > 0)) continue;
+          if (++n % 25 === 0) await new Promise((r) => setTimeout(r, 0));
+          let pts;
+          try {
+            pts = await storage2.readDirItem(historyDir, String(it.id));
+          } catch (e) {
+            continue;
+          }
+          if (!Array.isArray(pts) || pts.length < 2) continue;
+          const ms = (t) => t > 1e12 ? t : t * 1e3;
+          for (const w of wins) {
+            const target = now - w * DAY;
+            let start = null;
+            for (let i = pts.length - 1; i >= 0; i--) {
+              if (ms(pts[i].timestamp) <= target) {
+                start = pts[i];
+                break;
+              }
+            }
+            if (!start || !(start.price > 0) || target - ms(start.timestamp) > 3 * DAY) continue;
+            const end = it.high, pct = (end - start.price) / start.price * 100;
+            if (!pct) continue;
+            rows[w].push({
+              id: it.id,
+              name: it.name,
+              startPrice: fmtN(start.price),
+              endPrice: fmtN(end),
+              gpChange: fmtN(Math.abs(end - start.price)),
+              pct: Math.round(pct * 10) / 10
+            });
+          }
+        }
+        const byWindow = {};
+        for (const w of wins) {
+          const sorted = rows[w].sort((a, b) => b.pct - a.pct);
+          byWindow[w] = {
+            rises: sorted.filter((r) => r.pct > 0).slice(0, 100),
+            falls: sorted.filter((r) => r.pct < 0).reverse().slice(0, 100)
+          };
+        }
+        const total = Object.values(byWindow).reduce((s, w) => s + w.rises.length + w.falls.length, 0);
+        console.log(`[top100] built GEnius's own list: ${total} rows from ${n} items`);
+        if (total) {
+          try {
+            await storage2.writeJSON(cachePath, { day: today, builtAt: now, byWindow });
+          } catch (e) {
+            console.log(`[top100] own cache write failed: ${e.message}`);
+          }
+        }
+        return byWindow;
+      }
+      async function load(force = false, dataDir = null, items = null) {
+        const own = async () => {
+          if (!dataDir || !items) return { byWindow: {}, source: "genius" };
+          try {
+            return { byWindow: await _buildOwn(items, dataDir), source: "genius" };
+          } catch (e) {
+            console.log(`[top100] own list failed: ${e.message}`);
+            return { byWindow: {}, source: "genius" };
+          }
+        };
         const cachePath = dataDir ? path.join(dataDir, "top100.json") : _DEV_FALLBACK_CACHE_PATH;
         const cached = await storage2.readJSON(cachePath, null);
-        if (!force && cached && Date.now() - (cached.fetchedAt || 0) < CACHE_TTL) {
-          return { byWindow: cached.byWindow };
+        const fresh = cached && Date.now() - (cached.fetchedAt || 0);
+        if (!force && cached && fresh < CACHE_TTL) {
+          return { byWindow: cached.byWindow, source: "jagex" };
         }
+        if (!force && cached && cached.goneAt && Date.now() - cached.goneAt < 864e5) return own();
         const byWindow = {};
         try {
           for (const windowDays of Object.keys(SCALES)) {
@@ -31780,22 +31901,28 @@ ${data.length} indexes:
             byWindow[windowDays] = { rises, falls };
           }
         } catch (e) {
-          console.log(`[top100] Fetch failed: ${e.message}`);
-          if (cached) return { byWindow: cached.byWindow };
-          return { byWindow: {} };
+          console.log(`[top100] Jagex fetch failed: ${e.message}`);
+          if (/page removed/.test(e.message)) {
+            try {
+              await storage2.writeJSON(cachePath, { ...cached || {}, goneAt: Date.now() });
+            } catch (_) {
+            }
+          }
+          if (cached && fresh < MAX_STALE_JAGEX && !/page removed/.test(e.message)) return { byWindow: cached.byWindow, source: "jagex" };
+          return own();
         }
         const total = Object.values(byWindow).reduce((n, w) => n + w.rises.length + w.falls.length, 0);
         console.log(`[top100] ${total} rows fetched across ${Object.keys(byWindow).length} windows`);
         if (!total) {
-          if (cached) return { byWindow: cached.byWindow };
-          return { byWindow: {} };
+          if (cached && fresh < MAX_STALE_JAGEX) return { byWindow: cached.byWindow, source: "jagex" };
+          return own();
         }
         try {
           await storage2.writeJSON(cachePath, { fetchedAt: Date.now(), byWindow }, { pretty: true });
         } catch (e) {
           console.log(`[top100] Cache write failed (data still returned this run): ${e.message}`);
         }
-        return { byWindow };
+        return { byWindow, source: "jagex" };
       }
       module.exports = { load, SCALES };
       if (__require.main === module) {
@@ -32108,6 +32235,7 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
       var LIVE_MIN_HOUR_UNITS = 20;
       var LIVE_MIN_HOUR_SHARE = 0.01;
       var LIVE_MIN_DAY_UNITS = 3;
+      var LIVE_LATEST_MIN_GP = 1e6;
       var wholeGp = (gp) => Math.max(1, Math.round(gp));
       function representativeLivePrices(live) {
         const hourOk = (avg, units, dayUnits) => avg && units >= LIVE_MIN_HOUR_UNITS && units >= (dayUnits || 0) * LIVE_MIN_HOUR_SHARE;
@@ -32115,6 +32243,11 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
           return { buy: wholeGp(live.lastHourHigh), sell: wholeGp(live.lastHourLow) };
         }
         const dayOk = (avg, units) => avg && units >= LIVE_MIN_DAY_UNITS;
+        const thin = Math.max(live.dayHighUnits || 0, live.dayLowUnits || 0) < LIVE_MIN_HOUR_UNITS * 24;
+        const recent = (t) => t && Date.now() / 1e3 - (t > 1e12 ? t / 1e3 : t) < 6 * 3600;
+        if (thin && live.dayHigh >= LIVE_LATEST_MIN_GP && recent(live.highTime) && recent(live.lowTime) && live.high && live.low) {
+          return { buy: live.high, sell: live.low };
+        }
         if (dayOk(live.dayHigh, live.dayHighUnits) && dayOk(live.dayLow, live.dayLowUnits)) {
           return { buy: wholeGp(live.dayHigh), sell: wholeGp(live.dayLow) };
         }
@@ -32640,7 +32773,7 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
         if (args.mode === "full" || args.mode === "prices") {
           try {
             const { load: loadTop100 } = require_top100();
-            officialTop100 = await loadTop100(false, dataDir);
+            officialTop100 = await loadTop100(false, dataDir, items);
           } catch (e) {
             console.log(`[top100] Error: ${e.message}`);
           }
@@ -32728,7 +32861,7 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
       module.exports = {
         name: "genius-ge-intelligence",
         productName: "GEnius",
-        version: "3.1.0",
+        version: "3.2.0",
         description: "RuneScape 3 Grand Exchange Market Intelligence",
         main: "src/main.js",
         author: "VonDerThWood",
@@ -32743,8 +32876,8 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
           "test-mode": "electron . --test-mode --remote-debugging-port=9333"
         },
         devDependencies: {
-          "@capacitor/cli": "^8.4.1",
-          electron: "^44.5.1",
+          "@capacitor/cli": "^8.6.3",
+          electron: "^44.12.1",
           "electron-builder": "^26.15.3",
           esbuild: "^0.28.1",
           "path-browserify": "^1.0.1",
@@ -32802,10 +32935,10 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
         },
         dependencies: {
           "@capacitor-mlkit/barcode-scanning": "^8.2.2",
-          "@capacitor/android": "^8.4.1",
+          "@capacitor/android": "^8.6.3",
           "@capacitor/app": "^8.1.0",
           "@capacitor/background-runner": "^3.0.0",
-          "@capacitor/core": "^8.4.1",
+          "@capacitor/core": "^8.6.3",
           "@capacitor/filesystem": "^8.1.2",
           "@capacitor/local-notifications": "^8.2.0",
           "@capacitor/preferences": "^8.0.1",
@@ -32925,13 +33058,13 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
     if (s === e) return false;
     return s < e ? now >= s && now < e : now >= s || now < e;
   }
-  async function fireNotification(title, body) {
+  async function fireNotification(title, body, fixedId) {
     await ensureNotificationPermission();
     try {
       const quiet = isQuietNow();
       await LocalNotifications.schedule({
         notifications: [{
-          id: Date.now() % 2147483647,
+          id: fixedId || Date.now() % 2147483647,
           title,
           body,
           schedule: { at: new Date(Date.now() + 100) },
@@ -33032,9 +33165,9 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
       console.error("[GEnius] Almanac check failed:", e.message);
     }
     const digest = await a.getWatchlistDigest();
-    if (digest) await fireNotification(digest.title, digest.body);
+    if (digest) await fireNotification(digest.title, digest.body, 900002);
     const portfolioDigest = await a.getPortfolioDigest();
-    if (portfolioDigest) await fireNotification(portfolioDigest.title, portfolioDigest.body);
+    if (portfolioDigest) await fireNotification(portfolioDigest.title, portfolioDigest.body, 900001);
     for (const r of await a.getDueReminders()) await fireNotification(r.title, r.body);
     for (const g of await a.getBuyGoalNotifications()) await fireNotification(g.title, g.body);
     for (const d of await a.getDxpNewsNotifications()) await fireNotification(d.title, d.body);
@@ -33112,14 +33245,46 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
       throw error;
     }
   }
+  var isLocalHost = (h) => /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|127\.|169\.254\.)/.test(h) || h === "localhost";
   var syncPost = async (url, data) => {
+    const host = (/^http:\/\/([^:/]+)/.exec(url) || [])[1] || "";
+    if (!isLocalHost(host)) throw new Error("Sync only connects to computers on your home network.");
     const r = await CapacitorHttp.post({ url, data, headers: { "Content-Type": "application/json" }, connectTimeout: 8e3, readTimeout: 6e4 });
     return { status: r.status, data: typeof r.data === "string" ? JSON.parse(r.data || "{}") : r.data };
   };
+  var lastHubSearch = 0;
+  async function findHubCandidates(port) {
+    if (Date.now() - lastHubSearch < 10 * 60 * 1e3) return [];
+    lastHubSearch = Date.now();
+    const mine = (await GeniusMonitor.getLocalAddresses().catch(() => null))?.addresses || [];
+    const found = [];
+    for (const ip of mine) {
+      const base = ip.split(".").slice(0, 3).join(".");
+      const hosts = [];
+      for (let i = 1; i < 255; i++) if (`${base}.${i}` !== ip) hosts.push(`${base}.${i}`);
+      for (let i = 0; i < hosts.length; i += 32) {
+        await Promise.all(hosts.slice(i, i + 32).map((h) => CapacitorHttp.post({ url: `http://${h}:${port}/ping`, data: {}, headers: { "Content-Type": "application/json" }, connectTimeout: 1200, readTimeout: 1500 }).then((r) => {
+          const d = typeof r.data === "string" ? JSON.parse(r.data || "{}") : r.data;
+          if (r.status === 200 && d?.app === "genius-sync") found.push(h);
+        }).catch(() => {
+        })));
+      }
+    }
+    return found;
+  }
   async function runSync(opts) {
     const a = await ensureApi();
-    const r = await a.sync.syncNow(syncPost, opts);
-    if (r.changed) emit("fetch-complete", { mode: "sync", timestamp: Date.now() });
+    let r = await a.sync.syncNow(syncPost, opts);
+    if (r.error === "unreachable") {
+      const st = a.sync.clientStatus();
+      const candidates = st.paired ? await findHubCandidates(st.port || 48917) : [];
+      if (candidates.length) r = await a.sync.findHub(syncPost, candidates, opts);
+    }
+    a.sync.noteResult(r);
+    if (r.changed) {
+      emit("fetch-complete", { mode: "sync", timestamp: Date.now() });
+      await syncRunnerState();
+    }
     return r;
   }
   async function scanSyncQr() {
@@ -33331,7 +33496,10 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
       getChartAnalysis: (id) => a.getChartAnalysis(id),
       askItem: (id, q) => a.askItem(id, q),
       listAutoBackups: () => a.listAutoBackups(),
-      restoreAutoBackup: (f) => a.restoreAutoBackup(f),
+      restoreAutoBackup: (f) => a.restoreAutoBackup(f).then((r) => {
+        syncRunnerState();
+        return r;
+      }),
       getFoodHeal: (n) => a.getFoodHeal(n),
       getDxpNews: () => a.getDxpNewsDetections(),
       getNewsCalendar: (opts) => a.getNewsCalendar(opts),
@@ -33416,7 +33584,9 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
           } catch {
             return { error: "Unrecognised backup format." };
           }
-          return await a.applyImportBundle(bundle);
+          const r = await a.applyImportBundle(bundle);
+          syncRunnerState();
+          return r;
         } catch (e) {
           return { error: e.message };
         }
@@ -33503,7 +33673,12 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
   }
   var lastFetchOkAt = 0;
   App.addListener("appStateChange", ({ isActive }) => {
-    if (!isActive || !store) return;
+    if (!store) return;
+    if (!isActive) {
+      runSync().catch(() => {
+      });
+      return;
+    }
     if (store.get("liveMonitoring", false)) {
       GeniusMonitor.isRunning().then((r) => {
         if (!r?.running) return startLiveMonitoring();
@@ -33528,6 +33703,10 @@ ${win}d: ${rises.length} rises / ${falls.length} falls \u2014 top rise: ${rises[
     }, intervalMinutes * 60 * 1e3);
   }
   setTimeout(() => ensureNotificationPermission(), 5e3);
+  LocalNotifications.getPending().then(({ notifications = [] }) => {
+    const stale = notifications.filter((n) => !n.schedule?.at || new Date(n.schedule.at).getTime() < Date.now() - 6e4);
+    if (stale.length) return LocalNotifications.cancel({ notifications: stale.map((n) => ({ id: n.id })) });
+  }).catch((e) => console.error("[GEnius] Clearing stale notifications failed:", e.message));
   ensureApi().then(() => {
     if (store.get("liveMonitoring", false)) startLiveMonitoring().catch((e) => console.error("[GEnius] Live monitoring start failed:", e.message));
   });

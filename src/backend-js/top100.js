@@ -72,16 +72,76 @@ function _parseRows(html) {
 async function _fetchList(listNum, scale) {
   const res = await fetch(_URL(listNum, scale), { headers: _HEADERS, signal: AbortSignal.timeout(15000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  // Since the Dec 2026 site relaunch these pages redirect to the homepage.
+  if (res.redirected && !/top100/.test(res.url || '')) throw new Error('page removed (redirects to ' + res.url + ')');
   const html = await res.text();
   return _parseRows(html);
 }
 
-async function load(force = false, dataDir = null) {
+// GEnius's own GE guide-price Top 100 (2026-12-07). Jagex removed its Top 100
+// pages in the Dec 2026 site relaunch, so the same lists are built from the
+// guide-price history GEnius already keeps: guide price now vs the guide price
+// 7/30/90/180 days ago, biggest rises and falls. Built once a day (it reads every
+// history file), cached in top100_own.json.
+const MAX_STALE_JAGEX = 2 * 86400000; // never show a saved Jagex list older than this
+const fmtN = n => Math.round(n).toLocaleString('en-US');
+async function _buildOwn(items, dataDir) {
+  const cachePath = path.join(dataDir, 'top100_own.json');
+  const today = new Date().toISOString().slice(0, 10);
+  const cached = await storage.readJSON(cachePath, null);
+  if (cached && cached.day === today && cached.byWindow) return cached.byWindow;
+  const historyDir = path.join(dataDir, 'history');
+  const now = Date.now(), DAY = 86400000;
+  const wins = Object.keys(SCALES).map(Number);
+  const rows = Object.fromEntries(wins.map(w => [w, []]));
+  let n = 0;
+  for (const it of items || []) {
+    if (!it || !it.id || it.untradeable || !(it.high > 0) || !(it.volume > 0)) continue;
+    if (++n % 25 === 0) await new Promise(r => setTimeout(r, 0));
+    let pts;
+    try { pts = await storage.readDirItem(historyDir, String(it.id)); } catch (e) { continue; }
+    if (!Array.isArray(pts) || pts.length < 2) continue;
+    const ms = t => (t > 1e12 ? t : t * 1000);
+    for (const w of wins) {
+      const target = now - w * DAY;
+      let start = null;
+      for (let i = pts.length - 1; i >= 0; i--) { if (ms(pts[i].timestamp) <= target) { start = pts[i]; break; } }
+      // Needs a real price from about then (not an item that didn't exist yet).
+      if (!start || !(start.price > 0) || target - ms(start.timestamp) > 3 * DAY) continue;
+      const end = it.high, pct = (end - start.price) / start.price * 100;
+      if (!pct) continue;
+      rows[w].push({ id: it.id, name: it.name, startPrice: fmtN(start.price), endPrice: fmtN(end),
+        gpChange: fmtN(Math.abs(end - start.price)), pct: Math.round(pct * 10) / 10 });
+    }
+  }
+  const byWindow = {};
+  for (const w of wins) {
+    const sorted = rows[w].sort((a, b) => b.pct - a.pct);
+    byWindow[w] = { rises: sorted.filter(r => r.pct > 0).slice(0, 100),
+      falls: sorted.filter(r => r.pct < 0).reverse().slice(0, 100) };
+  }
+  const total = Object.values(byWindow).reduce((s, w) => s + w.rises.length + w.falls.length, 0);
+  console.log(`[top100] built GEnius's own list: ${total} rows from ${n} items`);
+  if (total) { try { await storage.writeJSON(cachePath, { day: today, builtAt: now, byWindow }); } catch (e) { console.log(`[top100] own cache write failed: ${e.message}`); } }
+  return byWindow;
+}
+
+// Jagex's pages if they ever come back; otherwise GEnius's own list.
+// Returns { byWindow, source: 'jagex' | 'genius' }.
+async function load(force = false, dataDir = null, items = null) {
+  const own = async () => {
+    if (!dataDir || !items) return { byWindow: {}, source: 'genius' };
+    try { return { byWindow: await _buildOwn(items, dataDir), source: 'genius' }; }
+    catch (e) { console.log(`[top100] own list failed: ${e.message}`); return { byWindow: {}, source: 'genius' }; }
+  };
   const cachePath = dataDir ? path.join(dataDir, 'top100.json') : _DEV_FALLBACK_CACHE_PATH;
   const cached = await storage.readJSON(cachePath, null);
-  if (!force && cached && (Date.now() - (cached.fetchedAt || 0)) < CACHE_TTL) {
-    return { byWindow: cached.byWindow };
+  const fresh = cached && (Date.now() - (cached.fetchedAt || 0));
+  if (!force && cached && fresh < CACHE_TTL) {
+    return { byWindow: cached.byWindow, source: 'jagex' };
   }
+  // Jagex's pages are gone (Dec 2026): only re-try them once a day.
+  if (!force && cached && cached.goneAt && Date.now() - cached.goneAt < 86400000) return own();
 
   const byWindow = {};
   try {
@@ -91,16 +151,17 @@ async function load(force = false, dataDir = null) {
       byWindow[windowDays] = { rises, falls };
     }
   } catch (e) {
-    console.log(`[top100] Fetch failed: ${e.message}`);
-    if (cached) return { byWindow: cached.byWindow };
-    return { byWindow: {} };
+    console.log(`[top100] Jagex fetch failed: ${e.message}`);
+    if (/page removed/.test(e.message)) { try { await storage.writeJSON(cachePath, { ...(cached || {}), goneAt: Date.now() }); } catch (_) {} }
+    if (cached && fresh < MAX_STALE_JAGEX && !/page removed/.test(e.message)) return { byWindow: cached.byWindow, source: 'jagex' };
+    return own();
   }
 
   const total = Object.values(byWindow).reduce((n, w) => n + w.rises.length + w.falls.length, 0);
   console.log(`[top100] ${total} rows fetched across ${Object.keys(byWindow).length} windows`);
   if (!total) {
-    if (cached) return { byWindow: cached.byWindow };
-    return { byWindow: {} };
+    if (cached && fresh < MAX_STALE_JAGEX) return { byWindow: cached.byWindow, source: 'jagex' };
+    return own();
   }
 
   // Cache-write failure (shouldn't happen now that this is a real writable
@@ -113,7 +174,7 @@ async function load(force = false, dataDir = null) {
   } catch (e) {
     console.log(`[top100] Cache write failed (data still returned this run): ${e.message}`);
   }
-  return { byWindow };
+  return { byWindow, source: 'jagex' };
 }
 
 module.exports = { load, SCALES };

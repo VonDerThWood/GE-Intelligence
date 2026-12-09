@@ -1,55 +1,65 @@
-## GEnius v3.1.0
+## GEnius v3.2.0
 
-**Tester feedback, put to work: moving averages on the chart, an Almanac that tells you what to offer and until when, and price history that keeps itself up to date again.**
+**Jagex took the Top 100 away, so GEnius built its own. Plus, a GE reader that's about 7x faster, phone sync that finds your PC by itself, and a few security improvements.**
 
-### Price chart: moving averages and the 90-day median
-Tester request. The price chart has a new **Lines** row:
-- **30, 90 and 200-day moving averages**: the trend at a glance. A price stuck under its 200-day line for months is a long decline.
-- **90-day median (bid)**, dashed: the middle price of the last 90 days, day by day. Its latest point is what the Almanac bids.
-- Hover a line to see its value today. Your choices are remembered.
-- **Live price detail** (tester request): on phones, drag your finger along the chart to move through the times, instead of only tapping. The info box now moves to the other side of the chart from where you're looking, so it never covers the line.
+### Top Movers: GEnius builds its own Top 100
+Jagex removed the Grand Exchange's Top 100 price rises and falls pages during its December website relaunch. GEnius was still showing the last lists it had saved, which wasn't exactly useful if they were no longer current.
 
-### Almanac: bid and list, at a price, by a date
-"Buy now" and "Sell now" are gone. Each flag now says what to offer and until when:
-- **Bid ~X each, until about <date>**: the item's 90-day median, never above today's live prices. In a backtest on the November 2026 DXP's live prices (14 Almanac buy flags, each sold at its usual DXP peak), the median return per flag was +11.7% when bidding like this (unfilled bids counted as 0), against +4.0% when buying instantly. That's one DXP and a small sample, so treat it as encouraging, not proven.
-- **List at ~X each, by about <date>**: its 90-day median plus its usual DXP rise, never below what buyers pay now or your break-even.
-- Notifications read the same way: "Bid: Teak logs ~191 until Dec 4".
+- GEnius now calculates its own Top 100 price rises and falls using its historical price data. You can see movers over 7, 30, 90 and 180 days, updated once a day.
+- It still checks Jagex's pages daily in case they return, but a saved Jagex list is never shown if it's more than 2 days old.
+- The Market tab now tells you where the lists come from, so you know whether you're looking at GEnius calculations or Jagex data.
 
-### Almanac: notifications and long declines
-- **Almanac notifications now reach your phone.** The switch for them was off by default and hidden on the Almanac's DXP tab, labelled as if it only covered your DXP watchlist. It's now **on by default** (unless you turned it off yourself) and has its own place in **Settings → Notifications → Almanac**.
-- Bid ideas now warn when an item is in a long decline: down 15% or more over 6 months and still falling. Declining items can swing hard either way, so check the chart first.
-- Notifications list those items last, on their own "Long decline" line, below the other bid ideas.
+### Live prices for rarely traded items
+Some items only trade a handful of times an hour. Without enough trades to calculate an hourly average, GEnius fell back to the 24-hour average, which could be pretty far behind the actual market. One item, for example, showed 9.12M in the item list while its panel showed 8.64M.
 
-### Item panel: the bigger picture
-Tester feedback: an item up 24% in 90 days looked like a riser, even though it's down 15% on the year and 42% over three.
-- Price changes now show **1 year and 3 years** next to 7, 30 and 90 days.
-- **Flip margin** shows a realistic profit and how long a buy limit takes to fill, instead of "margin × buy limit" (which promised 240M on an item that trades about 70 a day). It also shows the prices it used, and warns when the latest trades show no margin.
-- **What to offer** no longer quotes a per-buy-limit profit for items that would take days to fill, and gives the same latest-trades warning.
+- Items worth 1M or more that don't have enough trades for an hourly average now use their latest buy and sell trades, provided both are less than 6 hours old.
+- This also helps prevent averages from being thrown off by one particularly odd trade.
+- Cheaper items keep using the average. A single trade on an inexpensive item is much more likely to be junk, and we don't want that making the prices worse.
 
-### Price history catches up again
-GEnius keeps every item's price history topped up in the background after each fetch. Since early November, that top-up was quietly getting stuck after a single item, so the guide-price history behind charts, the Almanac, signals and chart analysis slowly went stale. Live prices were never affected.
-- **Fixed.** The background top-up runs in full again. Once you update, a few hours of normal use brings every item back up to date. Nothing was lost; the missing days are simply downloaded.
-- **It can't hide again.** If most of your price history falls more than 3 days behind, **Settings → Background problems** now says so.
+### Phone and PC sync
+Phone sync has had a few improvements, including some fixes for problems that could leave it broken without making it particularly obvious.
 
-### GE reader (beta, Windows only)
-Log a Grand Exchange offer into your Portfolio from your screen, without typing it in. It's still a beta, so it's hidden behind developer mode for now.
-- **Turn it on:** in Settings, click the version number 7 times quickly to switch on developer mode.
-- **Use it:** open the offer in the GE so its details are on screen, then press **Shift+PrtSc**. GEnius reads the offer once and shows what it found. Check it, fix anything it misread, and save it to your Portfolio.
-- It only reads your screen when you press the keys. Everything stays on your PC, and the screenshot isn't saved.
-- New in this version: if your Portfolio already has recent sales of an item at the same price, it warns you and logs only the new ones. It also recognises an offer by item and price, so adding items to an offer that's already selling no longer logs its earlier sales again.
-- It's a beta and can misread things, so always check what it shows before you save. Problems or ideas? Let us know.
+- Your phone now finds your PC automatically when its Wi-Fi address changes, instead of repeatedly trying to contact the old address.
+- Fixed sync failing after old backups were cleaned up. Once the first backups became old enough to delete, every sync started failing with an "unreachable" error. That's fixed.
+- Settings → Phone sync now shows which network you're connected to, whether that network is trusted for syncing, and gives you Trust / Stop trusting buttons.
+- Your phone now syncs when you leave the app, too.
+- Settings also shows when the last automatic sync failed and why.
 
-### Money Makers
-- Construction: plank machine rows showed the manual row's Profit/Limit, ignoring the machine's charge cost. Fixed (Elder planks: 30.7M → 22.3M per limit). The charge now shows in whole coins ("337gp", not "337.035gp").
+A little more security while we're here:
 
-### Small fixes
-- Search could stop showing results for a while after a price fetch (seen on opening the app after a few days away): the item list could be swapped for an empty one if prices were read while still being saved. It now keeps the list it has and tries the read again.
-- Search: if you type before the very first price fetch has finished, the search list now says prices are still loading, instead of showing nothing.
-- Settings → Background problems: entries older than 7 days now drop off by themselves, so old, already-fixed errors don't hang around.
+- Your PC only listens for phones on networks you've explicitly trusted. No more listening on every network you happen to connect to, including cafe Wi-Fi.
+- Sync messages can't simply be copied and sent again later.
+- Strangers can't send large junk messages to your PC.
+- Your phone will only send sync messages to addresses on your home network.
 
-### Android
-- Files are now saved safely (written in full first, then swapped in), so a read can't catch one half-saved, and closing the app mid-save can't leave a broken file.
-- Fixed a behind-the-scenes mix-up where the phone app thought some desktop-only features existed. Settings on the phone now shows the right sections.
-- Watchlist notifications no longer show a bare item number (like "52861") instead of the item's name.
+### GE reader (beta, Windows): about 7x faster
+The GE reader has had a pretty substantial speed improvement.
 
-**GEnius v3.1.0: The testers have spoken, and the Almanac listened.**
+Previously, it could take 20–30 seconds to read an offer because it was scanning the entire screen two or three times. It now finds the offer box once and remembers where it is, so subsequent reads take about 3 seconds.
+
+- Safer confirmation: GEnius now waits until it has actually read the quantity on screen before confirming an offer. Previously, a partial read could incorrectly confirm the wrong quantity and price if the total happened to match.
+- The planner now shows the full price per item. For example, "1,512 each" instead of "1.5K each".
+
+To try it, turn on developer mode by clicking the version number in Settings 7 times. Then open an offer in the GE and press Shift+PrtSc.
+
+Still a beta, so check what it reads before saving anything to your Portfolio.
+
+### For testers: shake to report a problem (Android)
+You can now shake your phone to open a **Report a problem** form.
+
+Fill in what happened, the steps to reproduce it, and optionally attach a screenshot. GEnius then opens an email to the developer with your report.
+
+Hopefully this makes reporting problems a little less of a chore. The easier it is to tell me something broke, the sooner I can fix it.
+
+### Notifications and Almanac
+- **Upcoming updates:** each section now has a Dismiss all button. It asks for confirmation first, just in case you get a little too enthusiastic with the button.
+- **Almanac:** Post-Event "rise" predictions now need at least 10 DXPs of history to be marked Confirmed. With only 6–8 DXPs behind them, those predictions were right about half the time. They're now labelled Speculative instead.
+
+### Fixes
+- Money Makers → Archaeology: material component values were approximately 5 times too high. Fixed.
+- The "Price history complete" notification no longer pops up after every price fetch.
+
+### Security
+- **Android:** updated Capacitor to 8.6.3. The previous version had a critical vulnerability that could allow outside content to load inside the app.
+- **Android:** fixed a crash where the background checker's engine could be shut down while it was still being used.
+- **Windows:** updated Electron to 44.12.1, along with other library security fixes.

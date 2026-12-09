@@ -354,8 +354,15 @@ async function importHistoryPack(dirPath, url, { skip = new Set(), onItem, timeo
   return { imported, complete, builtAt, error };
 }
 
+// Same as desktop storage.deleteFile: quiet no-op if already missing. Missing on the
+// phone until 2026-12-07, so sync's old-backup cleanup threw and every phone sync
+// failed once its first pre-restore backups aged out (shown as "unreachable").
+async function deleteFile(filePath) {
+  try { await Filesystem.deleteFile({ path: relativize(filePath), directory: ROOT }); } catch {}
+}
+
 module.exports = {
-  atomicWrite, readJSON, writeJSON, ensureDir, pathExists,
+  atomicWrite, deleteFile, readJSON, writeJSON, ensureDir, pathExists,
   listJSONFiles, loadDirBatched, writeDirItem, readDirItem,
   migrateLegacyHistoryFile, createKVStore, setDataDirPrefix, resolveWritable,
   importHistoryPack, compactDirItems, canCompact: hasGzip,

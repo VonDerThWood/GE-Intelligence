@@ -276,14 +276,19 @@ function createSync({ dataDir, store, writePortfolio, buildExportBundle, withUse
   async function findHub(post, candidates, opts) {
     const c = clientInfo();
     if (!c) return { error: 'not_paired' };
+    let other = null;
     for (const host of candidates) {
       if (host === c.host) continue;
       store.set('syncClient', { ...clientInfo(), host });
       const r = await syncNow(post, opts);
       if (r.success) return { ...r, movedTo: host };
+      // Our PC answered but something else failed (2026-12-07: a phone-side save
+      // error was reported as "unreachable" for a week). Keep the new address and
+      // pass the real error on.
+      if (r.error && r.error !== 'unreachable' && r.error !== 'not_paired') { other = { ...r, movedTo: host }; break; }
       store.set('syncClient', { ...clientInfo(), host: c.host });
     }
-    return { error: 'unreachable' };
+    return other || { error: 'unreachable' };
   }
   const noteResult = r => {
     const c = clientInfo();
