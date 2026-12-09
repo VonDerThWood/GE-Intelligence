@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://vonderthwood.github.io/GE-Intelligence/sitemap.xml
